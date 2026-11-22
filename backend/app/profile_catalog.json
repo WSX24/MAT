@@ -1,0 +1,129 @@
+{
+  "stages": [
+    "小学",
+    "初中",
+    "高中",
+    "大学",
+    "其他"
+  ],
+  "grades": {
+    "小学": [
+      "一年级",
+      "二年级",
+      "三年级",
+      "四年级",
+      "五年级",
+      "六年级"
+    ],
+    "初中": [
+      "初一",
+      "初二",
+      "初三"
+    ],
+    "高中": [
+      "高一",
+      "高二",
+      "高三"
+    ],
+    "大学": [
+      "大一",
+      "大二",
+      "大三",
+      "大四",
+      "研究生"
+    ]
+  },
+  "subject_levels": [
+    "刚开始接触",
+    "学过一些，但还不熟悉",
+    "基础比较熟悉，想进一步学习"
+  ],
+  "abilities": {
+    "语文": [
+      "language_use",
+      "reading_information",
+      "analysis_argumentation",
+      "literary_appreciation",
+      "expression_writing"
+    ],
+    "数学": [
+      "calculation",
+      "logical_reasoning",
+      "abstraction",
+      "spatial_visualization",
+      "modeling",
+      "data_probability"
+    ],
+    "英语": [
+      "vocabulary_grammar",
+      "reading",
+      "listening",
+      "speaking",
+      "writing"
+    ],
+    "物理": [
+      "concepts",
+      "modeling",
+      "process_analysis",
+      "mathematical_tools",
+      "experimental_evidence"
+    ],
+    "化学": [
+      "macro_micro",
+      "symbols_equations",
+      "reaction_reasoning",
+      "experimental_analysis",
+      "application"
+    ],
+    "生物": [
+      "concepts_processes",
+      "structure_function",
+      "systems",
+      "experimental_evaluation",
+      "data_interpretation"
+    ],
+    "思想政治": [
+      "concepts_principles",
+      "material_information",
+      "context_application",
+      "argumentation",
+      "expression"
+    ],
+    "历史": [
+      "time_space",
+      "source_interpretation",
+      "causality_comparison",
+      "historical_explanation",
+      "evidence_expression"
+    ],
+    "地理": [
+      "maps_space",
+      "process_analysis",
+      "regional_analysis",
+      "data_interpretation",
+      "inquiry_application"
+    ]
+  },
+  "teaching_preferences": [
+    "先举例，再讲原理",
+    "先看整体框架，再展开细节",
+    "过程一步步讲清楚",
+    "多用生活中的类比",
+    "多解释“为什么”"
+  ],
+  "presentation_preferences": [
+    "配合示意图、流程图理解",
+    "例题保留完整的解题步骤",
+    "重点、公式和易错点明确标出",
+    "每页少一些内容，分步展示",
+    "相近概念放在一起对比",
+    "每个知识点后有简短小结"
+  ],
+  "reinforcement_preferences": [
+    "用几句话总结",
+    "回顾关键公式及适用条件",
+    "看一道典型例题",
+    "尝试一道简短练习",
+    "对比常见错误与正确做法"
+  ]
+}
