@@ -1,9 +1,11 @@
 # 集成路由器 V1.0 · 使用文档
 
-把「提示词模板库（`PromptTemplate/`）」和「PPT-Agent」串成一条可路由的链路：
+> 目录已迁移：所有命令在仓库根目录执行，配置统一为 `backend/.env`，源码在 `backend/modules/`，运行数据在 `backend/storage/`。历史并入数量与自测数据仅对应原阶段，当前业务 API 以[统一接口文档](backend/01-api-design.md)为准。
+
+把「提示词模板库（`backend/modules/prompt_template/`）」和「PPT-Agent」串成一条可路由的链路：
 用户给一句话，路由器判断走哪条路，需要 PPT 时调 PPT-Agent 产片。
 
-本文件是 `集成路由V1.0/` 的完整使用文档。模块内的 `README.md` 只留目录与指路。
+本文件保留独立路由工具的详细参数与实现背景，当前入口与运行位置见[独立路由指南](backend/integration.md)。工具输出不自动进入学生账号或课堂。
 
 ---
 
@@ -13,51 +15,51 @@
 
 | 路径 | 作用 | 说明 |
 |---|---|---|
-| `集成路由V1.0/router.py` | 唯一入口 | 路由判定 + 调 pipeline |
-| `集成路由V1.0/export_notes.py` | 讲稿/页面说明导出 | router 直接 import |
-| `集成路由V1.0/.env.example` | 配置模板 | 实际 key 在 `PPT-Agent/.env` |
-| `PromptTemplate/prompt_builder.py` | 模板渲染 | router `from prompt_builder import PromptLib` |
-| `PromptTemplate/quality_gate.py` | 输入校验 | pipeline 依赖 |
-| `PromptTemplate/unit_bridge.py` | 单元内容 → PPT 内容 | pipeline 依赖 |
-| `PromptTemplate/eval_generic.py` | 结构校验 | pipeline 依赖 |
-| `PromptTemplate/templates/*.yaml` | **模板源**（12 个） | 渲染用 |
-| `PromptTemplate/fewshots/*.yaml` | **示例源**（11 个） | 渲染用 |
-| `PromptTemplate/cot/snippets.yaml` | CoT 片段 | **本仓库无此目录**（未并入）；代码允许最小模板目录，缺了照常渲染 |
-| `PPT-Agent/pipeline.py` | 产片主流程 | router 用 subprocess 调它 |
-| `PPT-Agent/staged.py` `agent.py` `prompt_template.py` | 阶段编排 / LLM 调用 | pipeline 依赖 |
-| `PPT-Agent/image_pipeline.py` | **P2.6 取图** | `staged.py` 动态 import，缺了配图整段失效 |
-| `PPT-Agent/plot_math.py` `bounds_fix.py` | 几何绘图 / 边界修正 | 数学类版面依赖 |
-| `PPT-Agent/check_image_sources.py` | 图源体检 | **本仓库无此文件**（未并入）；配图排查改用 `image_pipeline.py --selftest` + 运行日志，见 §5 |
-| `PPT-Agent/LOCKED-DEFAULTS.md` | 锁定默认值 | **本仓库无此文件**（未并入）；锁定值见 `router.py` 的 `--reasoning-*` 注释与本文 §6 |
-| `PPT-Agent/pyproject.toml` `.env.example` | 依赖与配置模板 | **本仓库无这两个文件**；依赖在根 `requirements.txt`，配置模板在根 `.env.example`（`setup.ps1` 复制成 `PPT-Agent/.env`） |
+| `backend/modules/integration/router.py` | 唯一入口 | 路由判定 + 调 pipeline |
+| `backend/modules/integration/export_notes.py` | 讲稿/页面说明导出 | router 直接 import |
+| `backend/.env.example` | 配置模板 | 实际 key 在 `backend/.env` |
+| `backend/modules/prompt_template/prompt_builder.py` | 模板渲染 | router `from prompt_builder import PromptLib` |
+| `backend/modules/prompt_template/quality_gate.py` | 输入校验 | pipeline 依赖 |
+| `backend/modules/prompt_template/unit_bridge.py` | 单元内容 → PPT 内容 | pipeline 依赖 |
+| `backend/modules/prompt_template/eval_generic.py` | 结构校验 | pipeline 依赖 |
+| `backend/modules/prompt_template/templates/*.yaml` | **模板源**（12 个） | 渲染用 |
+| `backend/modules/prompt_template/fewshots/*.yaml` | **示例源**（11 个） | 渲染用 |
+| `backend/modules/prompt_template/cot/snippets.yaml` | CoT 片段 | **本仓库无此目录**（未并入）；代码允许最小模板目录，缺了照常渲染 |
+| `backend/modules/ppt_agent/pipeline.py` | 产片主流程 | router 用 subprocess 调它 |
+| `backend/modules/ppt_agent/staged.py` `agent.py` `prompt_template.py` | 阶段编排 / LLM 调用 | pipeline 依赖 |
+| `backend/modules/ppt_agent/image_pipeline.py` | **P2.6 取图** | `staged.py` 动态 import，缺了配图整段失效 |
+| `backend/modules/ppt_agent/plot_math.py` `bounds_fix.py` | 几何绘图 / 边界修正 | 数学类版面依赖 |
+| `backend/modules/ppt_agent/check_image_sources.py` | 图源体检 | **本仓库无此文件**（未并入）；配图排查改用 `image_pipeline.py --selftest` + 运行日志，见 §5 |
+| `backend/modules/ppt_agent/LOCKED-DEFAULTS.md` | 锁定默认值 | **本仓库无此文件**（未并入）；锁定值见 `router.py` 的 `--reasoning-*` 注释与本文 §6 |
+| `backend/requirements.txt`、`backend/.env.example` | 统一依赖与配置模板 | `setup.ps1` 安装后端依赖，并在缺失时将模板复制成 `backend/.env` |
 
-> **并入范围**：本仓库只并入 `集成路由V1.0/`（4 个文件）与本文件；
-> `PromptTemplate/` 的评测脚本、`PPT-Agent/` 的说明文档都没有一并并入，
+> **并入范围**：本仓库只并入 `backend/modules/integration/`（4 个文件）与本文件；
+> `backend/modules/prompt_template/` 的评测脚本、`backend/modules/ppt_agent/` 的说明文档都没有一并并入，
 > 上表里标「本仓库无此…」的就是这些差异。
 
 ### 1.2 已在 `.gitignore` 排除（不要入仓）
 
 | 路径 | 为什么 | 对应仓库 `.gitignore` |
 |---|---|---|
-| `集成路由V1.0/ppt/` | 产出的 PPTX + 讲稿 + skill 项目目录 | 第 6 节（并入路由层时新增） |
-| `集成路由V1.0/templates/` | **产出**：发给 LLM 的提示词副本，按日期归类 | 第 6 节（同上） |
-| `集成路由V1.0/__pycache__/` | Python 缓存 | 第 2 节 `__pycache__/`（任意深度） |
-| `PPT-Agent/runs/` | 单次运行日志 | 第 6 节 |
-| `PPT-Agent/last_report.json` | 单次运行报告，内含本机绝对路径 | 第 6 节 |
+| `backend/storage/integration/ppt/` | 产出的 PPTX + 讲稿 + skill 项目目录 | 第 6 节（并入路由层时新增） |
+| `backend/storage/integration/templates/` | **产出**：发给 LLM 的提示词副本，按日期归类 | 第 6 节（同上） |
+| `backend/modules/integration/__pycache__/` | Python 缓存 | 第 2 节 `__pycache__/`（任意深度） |
+| `backend/storage/ppt_agent/runs/` | 单次运行日志 | 第 6 节 |
+| `backend/storage/ppt_agent/last_report.json` | 单次运行报告，内含本机绝对路径 | 第 6 节 |
 | `.env`（任意层级） | 真 Key | 第 1 节 |
 | `*.pptx` | 二进制产物 | 第 8 节 |
 
-> 源仓库另外排除过的 `PPT-Agent/deliver/`、`.tmp_lotus/`、根 `node_modules/`、
+> 源仓库另外排除过的 `backend/modules/ppt_agent/deliver/`、`.tmp_lotus/`、根 `node_modules/`、
 > `*.docx` 在本仓库**没有对应目录或产物**（MAT 的前端依赖在
-> `TeachingFlow/classroom/webapp/`，已由第 7 节单独排除），因此没有为它们写规则。
+> `backend/modules/teaching_flow/classroom/webapp/`，已由第 7 节单独排除），因此没有为它们写规则。
 
 ### 1.3 命名陷阱（读代码前务必知道）
 
 仓库里有**两个 `templates/`**，含义完全不同：
 
 ```
-PromptTemplate/templates/        ← 模板源，要入仓
-集成路由V1.0/templates/          ← 产出日志，不入仓（已 gitignore）
+backend/modules/prompt_template/templates/        ← 模板源，要入仓
+backend/storage/integration/templates/          ← 产出日志，不入仓（已 gitignore）
 ```
 
 ---
@@ -79,27 +81,27 @@ PromptTemplate/templates/        ← 模板源，要入仓
 ## 3. 用法
 
 ```bash
-cd 集成路由V1.0
+# 在仓库根目录执行
 
 # 直接要 PPT（自动路由 + 产片）
-python router.py "做一份 12 页的《圆锥曲线解题技巧》PPT"
+python -m backend.modules.integration.router "做一份 12 页的《圆锥曲线解题技巧》PPT"
 
 # 长期系统学习（产出课程蓝图）
-python router.py "系统学完初中化学" --weeks 8 --hours-per-week 3
+python -m backend.modules.integration.router "系统学完初中化学" --weeks 8 --hours-per-week 3
 
 # 短期速成
-python router.py "一周搞定浮力"
+python -m backend.modules.integration.router "一周搞定浮力"
 
 # 单点讲解 / 答疑
-python router.py "讲讲因式分解"
-python router.py "这道题为什么做错了"
+python -m backend.modules.integration.router "讲讲因式分解"
+python -m backend.modules.integration.router "这道题为什么做错了"
 
 # 只渲染提示词不调 LLM（省钱探路）
-python router.py "做一份 8 页的《一次函数》PPT" --dry-run
+python -m backend.modules.integration.router "做一份 8 页的《一次函数》PPT" --dry-run
 
 # 强制路由 / 指定 PPT 模板角色
-python router.py "帮我系统学一下初中数学" --route plan --weeks 10
-python router.py "做一份 PPT" --route ppt --role ppt_general
+python -m backend.modules.integration.router "帮我系统学一下初中数学" --route plan --weeks 10
+python -m backend.modules.integration.router "做一份 PPT" --route ppt --role ppt_general
 ```
 
 ### 关键参数
@@ -142,10 +144,10 @@ python router.py "做一份 PPT" --route ppt --role ppt_general
 ### 对已有产物单独重导
 
 ```bash
-python export_notes.py "ppt/20261017/圆锥曲线解题技巧_195112"            # 两份都导
-python export_notes.py "ppt/20261017/圆锥曲线解题技巧_195112" --only notes
-python export_notes.py "ppt/20261017/圆锥曲线解题技巧_195112" --only pages
-python export_notes.py "某个文件.pptx" -o 讲稿.md
+python -m backend.modules.integration.export_notes "backend/storage/integration/ppt/20261017/圆锥曲线解题技巧_195112"            # 两份都导
+python -m backend.modules.integration.export_notes "backend/storage/integration/ppt/20261017/圆锥曲线解题技巧_195112" --only notes
+python -m backend.modules.integration.export_notes "backend/storage/integration/ppt/20261017/圆锥曲线解题技巧_195112" --only pages
+python -m backend.modules.integration.export_notes "某个文件.pptx" -o 讲稿.md
 ```
 
 目录只取**顶层** pptx（skill 项目里 `exports/` 的中间产物不算）。
@@ -158,10 +160,10 @@ python export_notes.py "某个文件.pptx" -o 讲稿.md
 代码会去图库搜图或调生图后端，取不到就自动退回 SVG 原生绘制，不会中断。
 
 ```bash
-python router.py "做一份 8 页的《宝黛初会》PPT"                  # 默认 auto
-python router.py "..." --image-source off                        # 关掉配图
-python router.py "..." --image-source web --image-review manual  # 只备候选等人挑
-python router.py "..." --image-providers shuge,pixabay           # 指定图库顺序
+python -m backend.modules.integration.router "做一份 8 页的《宝黛初会》PPT"                  # 默认 auto
+python -m backend.modules.integration.router "..." --image-source off                        # 关掉配图
+python -m backend.modules.integration.router "..." --image-source web --image-review manual  # 只备候选等人挑
+python -m backend.modules.integration.router "..." --image-providers shuge,pixabay           # 指定图库顺序
 ```
 
 | 参数 | 默认 | 说明 |
@@ -229,10 +231,10 @@ Reference 写成三段式，第三段是备选：
 
 ### 配图不工作时按这个顺序查
 
-本仓库**没有** `PPT-Agent/check_image_sources.py`（源仓库的图源体检脚本未并入），
+本仓库**没有** `backend/modules/ppt_agent/check_image_sources.py`（源仓库的图源体检脚本未并入），
 所以没有"一条命令报告网络/凭据是否可用"。按下面顺序人工定位：
 
-1. **`网络=不通(代理ProxyError)`** —— 最常见。`PPT-Agent/.env` 里的
+1. **`网络=不通(代理ProxyError)`** —— 最常见。`backend/.env` 里的
    `PPT_IMAGE_PROXY` 指向了一个连不上的代理。清空该行（或改成可用的
    `http://127.0.0.1:7897`）再试。pixabay / shuge 通常可直连，
    wikimedia / openverse 在国内直连常不通。
@@ -242,7 +244,7 @@ Reference 写成三段式，第三段是备选：
 4. 验闸门逻辑本身没退化（不联网、不打 LLM、不改项目）：
 
    ```bash
-   python ../PPT-Agent/image_pipeline.py --selftest
+   python -m backend.modules.ppt_agent.image_pipeline --selftest
    ```
 
 ---
@@ -264,7 +266,7 @@ P3 逐页写 SVG 是唯一的大头，`--reasoning-exec` 直接决定它的耗�
 
 ⚠️ 只有走 `router.py` 才是快的。直接跑 `pipeline.py` / `agent.py` 会继承全局 `low`，
 P3 慢 4 倍。锁定值在本仓库只写在两处：`router.py` 的 `--reasoning-exec` /
-`--reasoning-repair` 参数与注释、以及本节（源仓库的 `PPT-Agent/LOCKED-DEFAULTS.md`
+`--reasoning-repair` 参数与注释、以及本节（源仓库的 `backend/modules/ppt_agent/LOCKED-DEFAULTS.md`
 未并入，不要去找）。
 
 ---
@@ -318,7 +320,7 @@ P3 慢 4 倍。锁定值在本仓库只写在两处：`router.py` 的 `--reasoni
 
 | 防线 | 做法 |
 |---|---|
-| ① 内置回归 | `python ../PPT-Agent/image_pipeline.py --selftest` —— 11 条验收用例 + 3 条检索词用例，**每一条都对应一次真实事故**（猫/向日葵/月亮/缅甸古庙/鸢尾花/河岸图）。改验收规则前先跑，退化成 0 秒可发现 |
+| ① 内置回归 | `python -m backend.modules.ppt_agent.image_pipeline --selftest` —— 11 条验收用例 + 3 条检索词用例，**每一条都对应一次真实事故**（猫/向日葵/月亮/缅甸古庙/鸢尾花/河岸图）。改验收规则前先跑，退化成 0 秒可发现 |
 | ② 通用词不算命中 | 画像/肖像/照片/特写/局部… 只说明"这是哪类图"，命中它 ≠ 命中需求 |
 | ③ 实体剥通用后缀 | `李清照画像` → `李清照`，否则 5 个字会跳过 2~4 字的实体严格校验 |
 | ④ 实体必须进检索词 | `实体｜` 只当门槛不进检索词是旧坑：若查询段没重复实体，检索词就只剩「画像 古画」 |
@@ -345,7 +347,7 @@ P3 慢 4 倍。锁定值在本仓库只写在两处：`router.py` 的 `--reasoni
 
 - 路由是规则版，未接 LLM 兜底；复合需求（如「系统学完并每章出 PPT」）暂取单条路。
 - `--image-source ai` 需要配 `IMAGE_BACKEND` + 对应生图 key，未配则自动回落 web。
-- `集成路由V1.0/ppt/` 与 `templates/` 是产出，已 gitignore；**换机后没有历史产物**是正常的。
+- `backend/storage/integration/ppt/` 与 `templates/` 是产出，已 gitignore；**换机后没有历史产物**是正常的。
 
 ---
 
@@ -353,12 +355,12 @@ P3 慢 4 倍。锁定值在本仓库只写在两处：`router.py` 的 `--reasoni
 
 ### 8.1 本仓内的依赖
 
-- 依赖同级的 `PromptTemplate/`（模板库）与 `PPT-Agent/`（产片）。
-- API Key 从 `PPT-Agent/.env` 读取（`DEEPSEEK_API_KEY` 等）——这是本仓库**唯一**的
-  模型 key 出处（`TeachingFlow/classroom/config.py` 的 `load_repo_env()` 读的也是它）。
-  模板是根 `.env.example`，`setup.ps1` 会复制成 `PPT-Agent/.env`。
+- 依赖同级的 `backend/modules/prompt_template/`（模板库）与 `backend/modules/ppt_agent/`（产片）。
+- API Key 从 `backend/.env` 读取（`DEEPSEEK_API_KEY` 等）——这是本仓库**唯一**的
+  模型 key 出处（`backend/modules/teaching_flow/classroom/config.py` 的 `load_repo_env()` 读的也是它）。
+  模板是 `backend/.env.example`，`setup.ps1` 会复制成 `backend/.env`。
 - 非 ppt 分支调 LLM 需要 `openai` 包；模板渲染需要 `pyyaml`。两者都已在根
-  `requirements.txt` 声明（`openai>=1.30` / `PyYAML>=6.0`）。
+  `backend/requirements.txt` 声明（`openai>=1.30` / `PyYAML>=6.0`）。
 - 配图另需：`requests`（已声明）；可选 `PIXABAY_API_KEY` / `PEXELS_API_KEY`。
 
 ### 8.2 必须单独安装的外部依赖：`ppt-master` skill（不入本仓）
@@ -387,7 +389,7 @@ $env:PPT_MASTER_SKILL_DIR = "D:\绝对路径\ppt-master\skills\ppt-master"
 <本仓>/.agents/skills/ppt-master      （可选；本仓库没有这个目录，源仓库用 symlink 指向上一个）
 ```
 
-探测函数是 `PPT-Agent/image_pipeline.py` 的 `resolve_skill_dir()`，
+探测函数是 `backend/modules/ppt_agent/image_pipeline.py` 的 `resolve_skill_dir()`，
 候选顺序：`PPT_MASTER_SKILL_DIR` → 从项目目录向上 → `<起点>/.agents/skills/ppt-master`
 → `<起点>/ppt-master/skills/ppt-master`。校验标志：`SKILL.md` + `scripts/attribution_guard.py`
 （或 `scripts/image_search.py`）同时存在才算命中。
@@ -400,9 +402,9 @@ $env:PPT_MASTER_SKILL_DIR = "D:\绝对路径\ppt-master\skills\ppt-master"
   `<本仓>/ppt-master/skills` 三个起点下各试 `scripts/` 与 `ppt-master/scripts/`，
   命中 `svg_to_pptx.py` 即返回。`setup.ps1` 装出来的
   `<本仓>/ppt-master/skills/ppt-master/scripts` 正在其中（实测已命中）。
-- 源仓库那条 `PPT-Agent/check_image_sources.py`（会一并报 skill 是否找到 + 图源连通性）
+- 源仓库那条 `backend/modules/ppt_agent/check_image_sources.py`（会一并报 skill 是否找到 + 图源连通性）
   **未并入本仓库**；离线能做的回归只有
-  `python ../PPT-Agent/image_pipeline.py --selftest`（不联网、不打 LLM）。
+  `python -m backend.modules.ppt_agent.image_pipeline --selftest`（不联网、不打 LLM）。
 
 ---
 

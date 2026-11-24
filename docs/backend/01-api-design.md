@@ -1,10 +1,10 @@
 # 后端 API 设计
 
-本文是当前 `backend/` 的接口契约，供前后端联调和后续维护使用。更新日期：2026-11-22。
+本文是当前 `backend/` 的接口契约，供前后端联调和后续维护使用。更新日期：2026-11-23。
 
-已实现范围：**学生注册、登录、退出、首次问卷、基本资料查看与编辑**。课程生成、PPT、课堂、报告与回放尚未接入新后端，规划见[第 6 节](#6-后续接口规划)。
+已实现范围：学生账号与问卷、课程对话与大纲确认、固定教学设计、手动生成PPT与授课脚本、互动课堂、断线续学、课堂回放及学习记录统计。统一服务为 FastAPI `backend.app.main:app`，默认8001端口。
 
-接口实现以 [main.py](../../backend/app/main.py)、字段校验以 [schemas.py](../../backend/app/schemas.py) 为依据。启动方式见[后端开发指南](README.md)，数据库字段见[数据库设计](02-database-design.md)。
+账号入口见 [main.py](../../backend/app/main.py)，教学HTTP与WebSocket入口见 [teaching_routes.py](../../backend/app/teaching_routes.py)，课堂运行及归档见 [teaching_runtime.py](../../backend/app/teaching_runtime.py)。启动方式见[后端开发指南](README.md)，数据库字段见[数据库设计](02-database-design.md)。
 
 ## 1. 当前接口索引
 
@@ -34,7 +34,7 @@
 - 注册、登录和资料更新拒绝未声明的请求字段。不要提交 `user_id`、学习统计或课堂分析来指定、修改归属。
 - 当前响应设置 `Cache-Control: no-store`。密码、原始登录令牌、哈希和本机文件路径不作为业务响应返回。
 
-当前接口没有分页列表，也没有 JWT、refresh-token 或 `Authorization: Bearer` 认证入口。
+课程列表暂不分页；建课会话取最近30条，学习记录取最近100条，回放按事件序号分页。认证仍使用Cookie，没有JWT或Bearer入口。
 
 ### 2.2 错误响应
 
@@ -97,7 +97,7 @@
 `GET /api/health`，无需登录。数据库可连接时返回 `200`：
 
 ```json
-{"ok": true, "service": "mat-accounts", "version": "0.1.0"}
+{"ok": true, "service": "mat-backend", "version": "0.2.0"}
 ```
 
 ### 4.2 CSRF 引导 · A01
@@ -322,21 +322,119 @@ X-Expected-User: <读取档案时返回的 user_id>
 
 能力评价属于学生自述，不是系统测评；节奏不等于 TTS 语速，主动提问频率不限制学生提问。目前只保存这些偏好，尚未连接生成器或课堂引擎。
 
-## 6. 后续接口规划
+## 6. 课程与课件
 
-以下模块尚未在新 backend/ 实现，不应提前调用规划路径或按原型页面推断已经可用。
+所有教学资源由登录账号归属。读取他人的课程、单元、任务、文件或课堂会话返回404。下表所有POST都需要Cookie、CSRF、可信Origin，以及`X-Expected-User: <当前user.id>`；此头用于防止标签页切换账号，不能指定资源归属。
 
-| 模块 | 已确认的业务方向 | 需求依据 |
-| --- | --- | --- |
-| 课程与大纲 | 对话确认课程，保存大纲及所有小节教学设计后固定；不自动生成第一节 PPT | [需求 02](../requirement/02-course-generation-and-management.md) |
-| PPT 与脚本 | 每节均手动生成，读取固定教学设计和点击时筛选的学生画像；不提供成功产物重新生成 | [需求 03](../requirement/03-courseware-and-script-generation.md) |
-| 授课与互动 | 未开始时开始、未完成时继续、完成后回放；实时提问调整授课 | [需求 04](../requirement/04-classroom-teaching-and-interaction.md) |
-| 报告与画像 | 正常完成后形成报告并更新学习记录、统计，不自动生成下一节；回放不接受新提问 | [需求 01](../requirement/01-student-account-and-profile.md)、[需求 04](../requirement/04-classroom-teaching-and-interaction.md) |
+| 方法与路径 | 请求体／用途 |
+| --- | --- |
+| GET /api/v1/course-builder/sessions | 最近30个建课会话，返回`{items: [...]}` |
+| POST /api/v1/course-builder/sessions | `{message: "我想学习高中物理必修二"}`，201，建立对话 |
+| GET /api/v1/course-builder/sessions/{id} | 当前对话、需求、大纲、任务进展及revision |
+| POST /api/v1/course-builder/sessions/{id}/messages | `{text: "希望多讲建模", expected_revision: 2}`，继续澄清或确认前修改大纲 |
+| POST /api/v1/course-builder/sessions/{id}/confirm-requirements | `{expected_revision: 3, accepted: true, feedback: ""}`，202，开始生成大纲 |
+| POST /api/v1/course-builder/sessions/{id}/outline/confirm | `{expected_revision: 4}`，202，确认大纲并生成全部小节教学设计、保存课程 |
+| GET /api/v1/courses | 当前账号课程列表`{items: [...]}` |
+| GET /api/v1/courses/{id} | 课程、大纲、chapters与units |
+| GET /api/v1/units/{id} | 小节及固定design、准备状态和学习状态 |
+| GET /api/v1/units/{id}/ppt | PPT／脚本准备状态、最近job、已就绪文件链接 |
+| POST /api/v1/units/{id}/ppt | `{confirm_out_of_order: false}`，202，手动生成PPT并随后备课 |
+| POST /api/v1/units/{id}/script/retry | 无业务请求体，202，复用PPT和原画像快照，仅重试脚本 |
+| GET /api/v1/files/{artifact_id} | 下载当前学生有权访问的PPT、脚本等文件 |
+| GET /api/v1/units/{id}/media/{name} | 课堂PPT图片资源；校验归属和目录边界 |
 
-原完整路径、任务状态、快照、WebSocket 与回放方案保留在[API 目标设计快照](plans/api-target-design.md)，作为后续讨论资料，不是当前联调契约。
+### 6.1 建课与确认
 
-## 7. 维护与验证
+学生先对话澄清，确认学习需求后异步生成大纲；大纲确认前可继续对话提出修改。每次修改使用返回的最新`revision`作为`expected_revision`。发生`409 stale_revision`应重新读取会话，不能自动覆盖。
 
-修改路由同步第 1 节；修改字段同步第 5 节、schemas.py 与对应需求；修改保存规则同时核对[数据库设计](02-database-design.md)。不要将未经实现验证的规划直接标为已实现。
+确认大纲后，后端生成每小节教学设计，将课程、大纲及设计保存后返回`course_id`。**保存课程不自动生成第一节PPT**。确认后的大纲和设计固定，本版没有修改、重新生成或覆盖这些资源的接口。异步请求返回202表示已接收任务，不代表完成；轮询会话直到任务完成后进入课程详情。
 
-联调代码入口：[前端请求层](../../frontend/src/api/client.ts)、[账号调用](../../frontend/src/api/accounts.ts)、[档案调用](../../frontend/src/api/profiles.ts)。自动化测试和运行结果见[实现与自测记录](03-account-implementation-and-testing.md)。
+建课会话包含`phase`、`requirements`、`outline`、`messages`、`revision`与任务状态；工作目录和原始密钥不进入响应。具体阶段枚举以服务Swagger和前端类型为准。
+
+### 6.2 手动生成PPT与脚本
+
+1. 学生点击某小节“生成PPT”。若前面有未完成小节，返回`409 out_of_order`；确认提示后以`confirm_out_of_order: true`再次提交。
+2. 后端在接受本次生成时读取画像，保存不可变`profile_snapshots`，与固定教学设计一起交给生成链。跳课和顺序学习使用同一读取规则。
+3. 生成PPT成功后解析课件，再生成授课脚本。PPT和脚本分别记录状态；两者ready后才可开始上课。
+4. PPT失败允许重新发起；PPT已ready时返回`409 ppt_exists`，本版不提供主动重新生成。脚本失败只调用`script/retry`，不重复生成PPT。
+
+任务响应示意：
+
+```json
+{
+  "id": "pj-...", "unit_id": "un-...", "course_id": "co-...", "snapshot_id": "sn-...",
+  "status": "running", "ppt_status": "running", "script_status": "not_started",
+  "stage": "正在生成PPT", "percent": 30, "error": null, "degraded": false
+}
+```
+
+`status`用于整体作业，`ppt_status`和`script_status`用于各阶段；各字段应独立读取，不能把“PPT已生成”当作“可以上课”。状态值与阶段文案由服务返回。使用`GET /units/{id}/ppt`或课程详情轮询，当前没有单独jobs查询接口。
+
+小节`action`驱动界面按钮：`generate_ppt`、`view_preparation`、`retry_ppt`、`retry_script`、`start`、`continue`、`replay`。已完成小节只回放；学完不会自动生成下一节课件。
+
+## 7. 课堂、续学与回放
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| POST /api/v1/sessions | `{unit_id: "un-..."}`；201，建立或复用该小节会话 |
+| GET /api/v1/sessions/{id} | 位置、累计用时、状态与completed |
+| POST /api/v1/sessions/{id}/end | 保存断点并离开，返回`{ok, recap}`，不算学完 |
+| GET /api/v1/sessions/{id}/recap | 已完成报告或未完成提示 |
+| GET /api/v1/sessions/{id}/report | 同一课堂报告读取入口 |
+| GET /api/v1/sessions/{id}/replay?after_seq=0&limit=500 | 按序读取历史帧，limit为1～1000 |
+| WS /ws/classroom/{session_id} | 当前账号的实时课堂连接 |
+| GET /api/v1/me/learning-records | 最近100条学习记录，`{items: [...]}` |
+| GET /api/v1/me/learning-stats | 完成小节数、累计用时、问答和重讲次数 |
+
+开始或继续返回：
+
+```json
+{"session_id":"se-...","resumed":false,"position":{"slide":0,"unit_index":0},"ws_url":"/ws/classroom/se-..."}
+```
+
+### 7.1 WebSocket协议
+
+连接使用登录Cookie并检查Origin。身份失效、来源不允许、资源不存在或重复打开同一课堂时，以4401／4403／4404／4409拒绝连接。连接后每次处理操作还会检查会话是否被撤销；账号退出后不能继续使用旧连接。
+
+客户端消息：
+
+```json
+{"t":"input","text":"为什么向心力不是一种新的力？"}
+{"t":"speech_done","seq":12}
+{"t":"rate","value":1.2}
+{"t":"cmd","cmd":"pause"}
+```
+
+`cmd`还支持`resume`、`prev`、`next`、`finish`。本平台将`finish`解释为保存进度并离开，继续上课从断点恢复。`speech_done.seq`必须与对应语音段一致，避免错误推进。输入文字最多6000字符。
+
+服务端发送`hello`、`page`、`segment_start`、`segment_end`、`audio`、`state`、`transcript`、`notify`、`recap`等完整帧。帧有`kind`、时间及对应业务字段；page携带可渲染课件数据，audio保留实际音频，segment携带讲解文本、锚点和操作。课堂提问交给原状态机，在讲解边界让位、回答并续接；前端需按协议回报播放结束。
+
+运行器的完成帧为扁平结构，例如`{"kind":"recap","completed":true,"elapsed_sec":300,"qa_count":2,"topics":[]}`；前端同时兼容旧的`{kind:"recap",recap:{...}}`结构。自然完成先保存报告与学习记录，再通知页面切到报告和回放入口。
+
+`segment_end`表示本句已提交，不代表音频播放完毕；字幕保留到下一句、新页或课堂结束。实时音频已经由服务端按课堂语速合成，浏览器保持`playbackRate=1`，避免双重变速；历史回放可由学生另外选择本地播放倍速。
+
+### 7.2 断点与自然完成
+
+关闭页面、网络断开、手动离开都保存为暂停，包含实际动态脚本、理解反馈、问题历史与队列、教学路线、当前位置和累计用时。重新连接读取checkpoint，不只恢复页码；未完成的模型调用按已恢复上下文重新发起。
+
+只有自然完成才标记`completed: true`，生成报告并更新学习记录、统计和学科摘要。报告写入成功后才通知前端完成。报告以session唯一约束幂等，重复断线或回放不会重复累加。
+
+### 7.3 历史回放
+
+回放仅用于已自然完成的课堂，未完成返回`409 not_completed`。响应：
+
+```json
+{
+  "session_id":"se-...","duration_sec":960,
+  "events":[{"seq":1,"offset_ms":0,"kind":"page","payload":{"kind":"page"}}],
+  "next_cursor":500
+}
+```
+
+有`next_cursor`时将它作为下次`after_seq`继续拉取；null表示本次已到末尾。按`offset_ms`还原真实课堂的页面、语音、讲解、状态和互动。**回放不能提出新问题，不创建新课堂、不调用模型重新授课、不更新画像**。归档使用完整classroom_events，不依赖旧引擎仅保留500条的辅助events。
+
+## 8. 维护与验证
+
+修改接口时同步实际路由、前端`frontend/src/api/teaching.ts`及本文。以`/openapi.json`核对HTTP路径和字段；WebSocket以本节及运行器协议为准。
+
+后端测试使用临时SQLite和临时产物目录：`python -m pytest backend/tests backend/modules/tests -q`。离线测试可设置`MAT_TEACHING_OFFLINE=true`，使用可控的课件和规则脚本验证业务链；这不代表已经验过真实模型、联网配图、TTS供应商或完整PPT视觉质量。

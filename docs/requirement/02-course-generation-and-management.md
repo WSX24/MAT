@@ -1,5 +1,7 @@
 # 需求 02：课程生成与管理
 
+> 路径迁移说明：本文保留原需求／阶段设计的业务含义；当前源码入口、启动命令和运行目录见[迁移索引](../backend/migration-guide.md)。实现范围以现行 API 和数据库文档为准。
+
 ## 文档信息
 
 - 版本：0.3
@@ -226,7 +228,7 @@ flowchart LR
 
 ## 10. 实施衔接说明
 
-当前课堂后端已有建课会话、需求确认、结构化大纲及逐单元教学设计生成。按小节生成教学设计并在建课阶段配套保存的方式继续沿用；它可以是内部按顺序执行的多个步骤，不要求合并为一次模型调用，也不需要改为每次生成 PPT 时重新设计。参考 [course_builder.py](../../TeachingFlow/classroom/course_builder.py) 和 [建课接口](../../TeachingFlow/classroom/app/routes/builder.py)。
+当前课堂后端已有建课会话、需求确认、结构化大纲及逐单元教学设计生成。按小节生成教学设计并在建课阶段配套保存的方式继续沿用；它可以是内部按顺序执行的多个步骤，不要求合并为一次模型调用，也不需要改为每次生成 PPT 时重新设计。参考 [course_builder.py](../../backend/modules/teaching_flow/classroom/course_builder.py) 和 [建课接口](../../backend/modules/teaching_flow/classroom/app/routes/builder.py)。
 
 现有大纲编辑还包含手动编辑器，后端尚未严格限制最终确认后对课程方案的修改。现有确认后只生成设计、课程入库后手动触发 PPT 的方向继续保留；需要补齐对话修改、生成时的画像快照读取，以及开始／继续／回放入口与学习状态的对应关系。
 

@@ -1,6 +1,8 @@
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
+from datetime import datetime, timezone
+from .teaching_schema import TEACHING_SCHEMA
 
 
 SCHEMA = """
@@ -63,14 +65,23 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise RuntimeError("Unsupported account database version")
             # This service never opens or migrates the legacy classroom database.
             if version == 0 and connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchone():
                 raise RuntimeError("Refusing to initialize over an existing non-account database")
+            if version == 1:
+                backup_dir = self.path.parent / "backups"
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                backup = sqlite3.connect(backup_dir / f"before-teaching-v2-{stamp}.sqlite")
+                try:
+                    connection.backup(backup)
+                finally:
+                    backup.close()
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(SCHEMA)
-            connection.execute("PRAGMA user_version=1")
+            connection.executescript("BEGIN IMMEDIATE;\n" + TEACHING_SCHEMA + "\nUPDATE meta SET value='2' WHERE key='schema_version';\nPRAGMA user_version=2;\nCOMMIT;")
             connection.commit()

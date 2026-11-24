@@ -1,5 +1,7 @@
 # 后端 API 接口设计（规划快照）
 
+> 路径迁移说明：本文保留原需求／阶段设计的业务含义；当前源码入口、启动命令和运行目录见[迁移索引](../migration-guide.md)。实现范围以现行 API 和数据库文档为准。
+
 > 保存于 2026-11-22 的完整目标设计，保留课程、PPT、课堂、报告和回放的讨论资料。本文不是当前实现清单；账号与档案的现行契约见[主文档](../01-api-design.md)，后续开发还需对照最新需求重新确认。
 
 ## 文档信息
@@ -548,14 +550,14 @@ V02 的 next_cursor 表达最后事件序号，前端原样用作下一次 after
 
 | 现有能力 | 本设计处理 | 实施差异 |
 | --- | --- | --- |
-| [builder.py](../../../TeachingFlow/classroom/app/routes/builder.py) 建课路径 | 沿用会话和确认路径 | 增加账号归属、对话修改、revision、幂等与锁定 |
+| [builder.py](../../../backend/modules/teaching_flow/classroom/app/routes/builder.py) 建课路径 | 沿用会话和确认路径 | 增加账号归属、对话修改、revision、幂等与锁定 |
 | 同文件指定小节 PPT 与状态接口 | 沿用 /units/{id}/ppt | 增加快照、脚本状态、失败重试和任务查询契约 |
-| [sessions.py](../../../TeachingFlow/classroom/app/routes/sessions.py) | 沿用开始、详情、end 路径 | 移除客户端选择 profile、任意起始页的业务入口；自然结束与主动退出分开 |
-| [ws.py](../../../TeachingFlow/classroom/app/ws.py) | 保留 W01 路径和基础消息方向 | 增加认证、唯一运行连接、完整事件、ack 和检查点恢复 |
-| [units.py](../../../TeachingFlow/classroom/app/routes/units.py) 的 prepare | 作为内部准备能力适配 | 避免绕过 G01/G04 另建画像或重做成功资源 |
-| [profiles.py](../../../TeachingFlow/classroom/app/routes/profiles.py) 的本地档案切换 | 不作为邮箱账号方案 | 旧档案归属按数据库迁移方案人工确认 |
+| [sessions.py](../../../backend/modules/teaching_flow/classroom/app/routes/sessions.py) | 沿用开始、详情、end 路径 | 移除客户端选择 profile、任意起始页的业务入口；自然结束与主动退出分开 |
+| [ws.py](../../../backend/modules/teaching_flow/classroom/app/ws.py) | 保留 W01 路径和基础消息方向 | 增加认证、唯一运行连接、完整事件、ack 和检查点恢复 |
+| [units.py](../../../backend/modules/teaching_flow/classroom/app/routes/units.py) 的 prepare | 作为内部准备能力适配 | 避免绕过 G01/G04 另建画像或重做成功资源 |
+| [profiles.py](../../../backend/modules/teaching_flow/classroom/app/routes/profiles.py) 的本地档案切换 | 不作为邮箱账号方案 | 旧档案归属按数据库迁移方案人工确认 |
 | [accounts.ts](../../../frontend/src/api/accounts.ts) | 需要调整调用 | 旧 Django、验证码、双 Token 和响应包裹均与本文不同 |
-| [model_providers.py](../../../TeachingFlow/classroom/app/routes/model_providers.py) | 现有模型设置保留为待明确的运维能力 | 服务商配置是全局还是学生独立尚未确认，不默认开放全局写接口给学生 |
+| [model_providers.py](../../../backend/modules/teaching_flow/classroom/app/routes/model_providers.py) | 现有模型设置保留为待明确的运维能力 | 服务商配置是全局还是学生独立尚未确认，不默认开放全局写接口给学生 |
 
 现有课程导入、扫描、删除、独立 generations、课堂走向图及服务商管理均有代码，但不等于已纳入本版已确认需求；接入范围和权限单独确认。健康检查只返回可用性与版本，公开响应不包含学生课程数量或配置详情。
 

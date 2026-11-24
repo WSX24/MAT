@@ -1,5 +1,7 @@
 # 后端 SQLite 数据库设计（规划快照）
 
+> 路径迁移说明：本文保留原需求／阶段设计的业务含义；当前源码入口、启动命令和运行目录见[迁移索引](../migration-guide.md)。实现范围以现行 API 和数据库文档为准。
+
 > 保存于 2026-11-22 的完整目标设计，保留课程、PPT、课堂、报告和回放的讨论资料。本文不是当前实现清单；账号与档案的现行契约见[主文档](../02-database-design.md)，后续开发还需对照最新需求重新确认。
 
 ## 文档信息
@@ -9,7 +11,7 @@
 - 状态：目标数据模型草案；附带的新库 DDL 用于评审，不是已经执行的迁移脚本。
 - 配套文档：[API 接口设计](api-target-design.md)。
 - 需求依据：[账号与画像](../../requirement/01-student-account-and-profile.md)、[课程生成与管理](../../requirement/02-course-generation-and-management.md)、[课件与脚本生成](../../requirement/03-courseware-and-script-generation.md)、[课堂授课与互动](../../requirement/04-classroom-teaching-and-interaction.md)。
-- 现状来源：[schema.sql](../../../TeachingFlow/classroom/store/schema.sql)、[db.py](../../../TeachingFlow/classroom/store/db.py)、[repo.py](../../../TeachingFlow/classroom/store/repo.py)、[course_builder.py](../../../TeachingFlow/classroom/course_builder.py)。
+- 现状来源：[schema.sql](../../../backend/modules/teaching_flow/classroom/store/schema.sql)、[db.py](../../../backend/modules/teaching_flow/classroom/store/db.py)、[repo.py](../../../backend/modules/teaching_flow/classroom/store/repo.py)、[course_builder.py](../../../backend/modules/teaching_flow/classroom/course_builder.py)。
 
 当前数据库版本为 4，默认位置为 TeachingFlow/state/classroom.sqlite。本文未移动、修改或清空该数据库。后续统一 backend/ 时，建议目标位置为 backend/data/mat.sqlite，教学文件归拢到 backend/storage/；最终目录由迁移实施确定，不能仅修改默认路径就把旧库留在原地。
 

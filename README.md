@@ -2,219 +2,253 @@
 
 **从学习需求出发，连接课程规划、课件生成与互动课堂。**
 
-MAT 是一个面向学生自主学习的大学生创新训练项目，探索通过多个教学角色协同，提供课程设计、课件制作、课堂讲解与答疑支持。当前 Web 界面使用「智塾」作为名称，开发重点是完善「建课 → 出片 → 备课 → 上课 → 续学」的教学流程。
+MAT 是一个面向学生自主学习的大学生创新训练项目，探索通过多个教学角色协同，提供课程设计、课件制作、课堂讲解与答疑支持。当前 Web 界面使用「智塾」作为名称，开发重点是完善「账号与画像 → 建课 → 手动准备课件 → 上课 → 续学／回放」的教学流程。
 
 ## 项目概况
 
 | 模块 | 技术与位置 | 当前职责 |
 | --- | --- | --- |
-| Web 学生端 | Vue 3、TypeScript、Vite；`TeachingFlow/classroom/webapp/` | 对话式建课、大纲编辑、课程库、课堂学习与模型设置 |
-| 应用后端 | FastAPI；根目录 `app.py`、`TeachingFlow/classroom/app/` | HTTP API、WebSocket、任务调度与前端静态资源服务 |
-| 教学流水线 | Python；`TeachingFlow/` | 课程范围解析、学习方案、单元教学设计、课件大纲与出片编排 |
-| 课件生成引擎 | Python、SVG、PPTX；`PPT-Agent/` | 按大纲生成页面、处理配图、导出 PPTX 与配套文本 |
-| 课堂引擎 | `TeachingFlow/classroom/` | 课件解析、备课脚本、课堂状态机、讲解、答疑与语音 |
-| 提示词模板库 | YAML、Python；`PromptTemplate/` | 规划、教学、课件与答疑等角色的模板、示例及结构校验 |
-| 数据存储 | SQLite 与本地文件 | 保存课程、任务、学习记录、模型配置及教学产物 |
+| Web 学生端 | Vue 3、TypeScript、Vite；`frontend/` | 注册登录、资料问卷、课程规划、课程库、课堂和回放 |
+| 统一应用后端 | FastAPI；`backend/app/` | 身份与资源归属、HTTP API、WebSocket、作业和报告 |
+| 教学流水线 | Python；`backend/modules/teaching_flow/` | 范围解析、学习方案、固定教学设计和课件编排 |
+| 课件生成引擎 | Python、SVG、PPTX；`backend/modules/ppt_agent/` | 生成页面、处理配图、导出 PPTX 与配套文本 |
+| 课堂引擎 | `backend/modules/teaching_flow/classroom/` | 课件解析、脚本、课堂状态机、答疑与语音 |
+| 提示词模板库 | YAML、Python；`backend/modules/prompt_template/` | 教学角色的模板、示例及结构校验 |
+| 独立路由 CLI | `backend/modules/integration/` | `ppt / plan / sprint / lesson / qa` 五类规则路由 |
+| 数据存储 | SQLite 与 `backend/storage/` | 账号、画像、课程、作业、课堂记录和教学产物 |
 
-当前采用一个 FastAPI 应用统一提供 Web 服务，内部复用教学流水线与课堂引擎，并通过子进程调用出片链路。
+生产业务共用一个 FastAPI 后端，前端通过 HTTP 与 WebSocket 调用；原根目录的引擎实现已统一迁入 `backend/modules/`。
 
 ```mermaid
 flowchart LR
-    Web[Vue 学生端] <-->|HTTP / WebSocket| API[FastAPI 应用]
-    API --> Builder[课程规划与建课]
-    Builder --> Flow[TeachingFlow]
-    Flow --> PPT[PPT-Agent]
-    PPT --> Prep[课件解析与备课]
+    Web[Vue 学生端] <-->|HTTP / WebSocket| API[统一 FastAPI]
+    API --> Builder[课程规划与固定设计]
+    Builder --> Flow[教学流水线]
+    Flow --> PPT[PPT 生成引擎]
+    PPT --> Prep[课件解析与脚本]
     Prep --> Class[课堂运行时]
     API <--> Class
-    API --> DB[(SQLite)]
+    API --> DB[(账号与教学 SQLite)]
+    API --> Files[课程与媒体文件]
 ```
 
-已接入的功能包括多轮需求确认、可编辑课程大纲、逐课生成 PPT、课件导入、讲解与提问、学习进度保存和续学。助教批改、督学等后续角色，以及教学效果评价，仍需继续设计与实现。
+助教批改、督学等后续角色，以及教学效果评价，仍需继续设计与实现。
 
 ## 教学流程
 
-1. **明确需求**：在「生成课堂」描述想学什么，回答有关学习基础、目标和周期的问题，确认整理后的需求。
-2. **确认大纲**：生成章与单元组成的大纲，可修改标题、增删单元和调整顺序；确认后编排各课教学设计并存入课程库。
-3. **生成课件**：在课程详情生成下一课或指定单元的 PPT，查看任务阶段与日志。
-4. **解析备课**：将 PPTX 解析为课件数据，生成讲解脚本、锚点与课件操作。
-5. **互动学习**：进入课堂，查看课件、字幕与讲解，进行提问、暂停、翻页、语速调整和全屏学习。
-6. **小结与续学**：保存学习位置、时长和问答记录；再次进入同一单元时恢复进度。
+1. **账号与画像**：学生使用邮箱和密码注册，填写或跳过基本资料问卷；之后可以在「我的档案」编辑资料。
+2. **明确需求**：通过对话描述学习内容、目标与周期，确认系统整理的学习需求。
+3. **确认大纲**：大纲生成后通过对话调整；确认后生成各小节教学设计并保存课程，大纲与设计保持固定。
+4. **手动准备课件**：在课程详情选择小节，手动生成 PPT 与脚本；输入为固定教学设计和点击时筛选的相关画像快照。第一节也不会自动生成。
+5. **互动学习**：学生明确点击开始或继续上课，查看课件、字幕与讲解，进行提问、暂停、翻页和语速调整。
+6. **报告与回放**：中途离开保存进度；自然完成后形成实际课堂报告并更新学习记录与统计，提供原课堂回放。回放不能提出新问题，不会生成下一节 PPT。
 
-课程还可通过上传 `.pptx`，或扫描 TeachingFlow 已生成的课件导入。详细流程见[课程生成与渐进式课件](TeachingFlow/classroom/docs/课程生成与渐进式课件.md)。
+本版已成功生成的 PPT 与脚本不提供主动重新生成。旧界面的课件导入、模型设置等能力不等于已经接入当前鉴权 API，现行边界以 [接口契约](docs/backend/01-api-design.md) 为准。
 
 ## 快速开始
 
-以下命令均在**仓库根目录**执行，建议使用独立的 Python 环境。
+按 **准备工具 → 安装依赖 → 配置模型 → 启动后端 → 启动前端 → 开始学习** 的顺序操作。以下以 **Windows + PowerShell** 为例，默认从项目根目录 `MAT/` 执行。
 
-### 1. 准备环境
+**首次运行完成第 1～6 步；以后只需第 4、5 步。依赖文件变化或更换 Python 环境时，再重新安装依赖。**
 
-| 环境 | 用途 |
+### 1. 准备基础工具（首次）
+
+| 工具 | 版本建议 | 用途 |
+| --- | --- | --- |
+| Python | 3.11，当前已验证版本 | 运行后端、教学与 PPT 引擎 |
+| Node.js、npm | Node.js LTS，当前已验证 Node.js 24、npm 11 | 安装依赖并启动前端；npm 随 Node.js 安装 |
+| Git | 2.x | 下载项目和 `ppt-master` |
+
+已安装的工具可以跳过。缺少工具时，可使用 Windows [WinGet](https://learn.microsoft.com/windows/package-manager/winget/install) 安装：
+
+```powershell
+winget install --id Python.Python.3.11 --exact --source winget
+winget install --id OpenJS.NodeJS.LTS --exact --source winget
+winget install --id Git.Git --exact --source winget
+```
+
+安装后重新打开终端，检查工具是否可用：
+
+```powershell
+python --version
+node --version
+npm --version
+git --version
+```
+
+后面的 Python 命令应使用同一个 Python 3.11 环境；使用虚拟环境时，先激活该环境。
+
+### 2. 安装项目依赖（首次）
+
+在项目根目录执行：
+
+```powershell
+# 后端、教学引擎和测试工具
+python -m pip install -r backend/requirements-dev.txt
+
+# PPT 底层生成工具：已有目录时不重复下载
+if (-not (Test-Path .\ppt-master\skills\ppt-master)) {
+    git clone --depth 1 https://github.com/hugohe3/ppt-master.git ppt-master
+}
+python -m pip install -r ppt-master/skills/ppt-master/requirements.txt
+
+# 前端：按锁定版本安装
+npm --prefix frontend ci
+```
+
+这些命令会安装以下主要库，无需逐个安装：
+
+| 部分 | 主要依赖 |
 | --- | --- |
-| Python 3.12（推荐） | 后端、教学流水线与课件处理 |
-| Git | 拉取项目和第三方出片依赖 |
-| Node.js 20.19+（20.x）或 22.12+、npm | 修改和构建前端时使用；运行已入库的 `dist/` 无需 Node.js |
-| 网络与可用模型服务 | 安装依赖、调用远程模型及在线语音服务 |
+| 后端接口与账号 | FastAPI、Uvicorn、Pydantic、email-validator |
+| 模型与提示词 | openai（用于兼容 DeepSeek 的接口）、PyYAML、python-dotenv |
+| PPT 生成与解析 | python-pptx、Pillow、lxml、XlsxWriter、skia-pathops、uharfbuzz、NumPy |
+| 课堂通信与语音 | websockets、edge-tts |
+| 前端页面 | Vue 3、TypeScript、Vite、Vue Router |
 
-安装依赖并准备第三方出片工具：
+完整列表见 [后端依赖](backend/requirements.txt) 和 [前端依赖](frontend/package.json)。SQLite 随 Python 提供，首次启动会自动建表，**不用另外安装或启动数据库服务**。
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\setup.ps1
-```
+也可以用 `powershell -ExecutionPolicy Bypass -File .\setup.ps1` 代替本步骤，自动准备项目依赖与配置模板；Python、Node.js 和 Git 仍需先安装。
 
-脚本会拉取 `ppt-master/`、安装根目录与课堂子系统的 Python 依赖、生成本地配置，并执行流水线的离线自检。已有配置文件会保留。
+### 3. 配置模型（首次）
 
-如果只需要安装本仓库的 Python 依赖：
-
-```powershell
-python -m pip install -r requirements.txt
-python -m pip install -r TeachingFlow/classroom/requirements.txt
-```
-
-完整的 PPT-Agent 出片还需要 `ppt-master`，安装位置与自定义路径见[出片依赖说明](docs/02-router.md#82-必须单独安装的外部依赖ppt-master-skill不入本仓)。
-
-### 2. 启动应用
+在根目录创建本地配置，已有文件会保留：
 
 ```powershell
-python app.py
+if (-not (Test-Path .\backend\.env)) {
+    Copy-Item .\backend\.env.example .\backend\.env
+}
 ```
 
-打开 <http://127.0.0.1:8000/>。也可以使用会自动打开浏览器的启动脚本：
+打开 `backend/.env`，填写自己的 DeepSeek API Key，其余参数可先使用模板默认值：
+
+```dotenv
+DEEPSEEK_API_KEY=你的_API_Key
+DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
+DEEPSEEK_MODEL=deepseek-chat
+```
+
+后端会自动读取这个文件，修改后重启后端。注册、登录和问卷不需要模型 Key；生成课程与 PPT 需要可用的模型服务，在线语音也需要网络。
+
+### 4. 启动后端（每次）
+
+**终端 A：在项目根目录执行，并保持终端运行。**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\start-app.ps1
+python app.py --reload
 ```
 
-健康检查：<http://127.0.0.1:8000/api/health>；HTTP 接口文档：<http://127.0.0.1:8000/docs>。停止服务时，在运行终端按 `Ctrl+C`。
+此入口只监控后端源码，生成课件等运行产物不会触发服务重启。看到 `Application startup complete` 后，可打开 [健康检查](http://127.0.0.1:8001/api/health) 确认返回 `ok: true`；接口文档位于 [Swagger](http://127.0.0.1:8001/docs)。
 
-### 3. 配置模型并开始学习
+### 5. 启动前端（每次）
 
-进入[设置页](http://127.0.0.1:8000/app/settings)，添加模型服务商，填写地址和 API Key，选择默认模型，并使用「测试对话」确认可用性。随后进入[生成课堂](http://127.0.0.1:8000/app/generate)，例如输入：
-
-> 我想用两周学习高中生物的光合作用，有一些基础，希望能理解原理并完成典型题。
-
-设置页的服务商与默认模型保存在本机 SQLite 中。课堂配置会优先采用库中的默认项，逐课出片时也会将它传给子进程。
-
-命令行流水线主要读取 `PPT-Agent/.env`。首次配置时，可从根目录模板复制；已有文件时直接编辑：
+**另开终端 B：从项目根目录进入 `frontend/`，执行：**
 
 ```powershell
-Copy-Item .env.example PPT-Agent\.env
+cd frontend
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-填写 `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL` 和 `DEEPSEEK_MODEL`。设置页也提供将默认配置导出到该文件的入口。修改 `.env` 后重启服务；已有的本地环境变量和课堂配置也可能影响最终生效值。
+浏览器打开 **[http://127.0.0.1:5173/](http://127.0.0.1:5173/)**。前端会将接口和课堂 WebSocket 请求转发到后端 8001；使用期间两个终端都要保持运行，在各自终端按 `Ctrl+C` 停止。
+
+完成首次准备后，也可在项目根目录执行 `powershell -ExecutionPolicy Bypass -File .\start-app.ps1`，同时启动前后端。
+
+### 6. 走通第一节课
+
+1. **注册并完善资料**：使用邮箱和密码直接注册，填写学习问卷，也可以跳过后到「我的档案」补充。
+2. **创建课程**：进入「生成课堂」，例如输入「我想用两周学习高中物理必修二，有一些基础，希望讲解慢一点，多用生活中的例子」，通过对话确认需求和课程大纲。
+3. **准备课件**：课程保存后，在「我的课堂」打开课程、选择小节，手动生成本节 PPT 与授课脚本，等待准备完成。
+4. **开始学习**：点击开始上课，进行讲解与提问；中途离开后可继续，学完可回放，并在「我的档案」查看学习记录。下一节课件仍需手动生成。
+
+遇到启动或配置问题，查阅 [前端指南](docs/frontend/README.md) 与 [后端指南](docs/backend/README.md)。
 
 ## 开发与常用命令
 
 ### 前端开发
 
-> 当前分支的源码引用了 `src/state/app.ts` 与 `src/state/toast.ts`，但这两个文件尚未入库；`TeachingFlow/.gitignore` 中的 `state/` 规则匹配到了该目录。重新构建前需补齐文件并修正忽略规则。仓库中已保留编译好的 `dist/`。
-
-保持后端在 8000 端口运行，另开终端执行：
-
 ```powershell
-cd TeachingFlow/classroom/webapp
+cd frontend
 npm ci
-npm run dev
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-开发地址为 <http://127.0.0.1:5173/>，`/api` 和 `/ws` 代理到后端。前端使用真实 API；后端不可用时显示错误与重试入口。
-
-在前端目录执行 `npm run build` 进行类型检查并构建。`dist/` 随仓库提交，修改源码后应同步更新构建产物。更多说明见[前端 README](TeachingFlow/classroom/webapp/README.md)。
+仅首次或依赖变化时执行 `npm ci`。`/api` 和 `/ws` 默认代理到 8001；`npm run build` 检查类型并构建。迁移保留的旧 `webapp` 不作为当前前端入口。
 
 ### 命令行生成课件
 
-以下命令在仓库根目录执行：
-
 ```powershell
-# 真实模型调用与出片
-python TeachingFlow/flow.py "我今天想学习高中生物的光合作用" --no-input
-
-# 离线检查规划流程；默认跳过真实出片
-python TeachingFlow/flow.py "我想系统学习高中语文" --mock --to plan
+python -m backend.modules.teaching_flow.flow "我今天想学习高中生物的光合作用" --no-input
+python -m backend.modules.teaching_flow.flow "我想系统学习高中语文" --mock --to plan
+python -m backend.modules.ppt_agent.pipeline --help
 ```
 
-流水线出片后默认触发课堂备课，可用 `--no-classroom` 关闭。`--resume`、指定单元与产物说明见[流水线使用文档](TeachingFlow/docs/README.md)。`TeachingFlow/classroom/run.py` 用于解析、备课与运维，网页服务入口是根目录 `app.py`。
+CLI 是独立工具入口，其自动编排参数与学生端手动生成流程不同。参数、续跑与产物见 [流水线使用说明](docs/backend/teaching-flow/README.md)；独立规则路由入口见 [integration](docs/backend/integration.md)。
 
 ### 测试与排障
 
-在仓库根目录运行课堂测试：
-
 ```powershell
-python -m pytest -q
+python -m pytest backend/tests backend/modules/tests -q
+cd frontend
+npm run test:teaching
+npm run build
 ```
 
-测试覆盖 API/WS 契约、建课与出片调度、课件解析、课堂状态机和续学等环节。真实模型、网络语音和浏览器表现需要另外联调，测试结果以实际执行为准。
-
-启动日志会显示数据库路径、模型与语音状态。换端口可使用 `start-app.ps1 --port 8010`；`CLASSROOM_DB` 可指定数据库，`CLASSROOM_DEV=1` 可开启 `/dev/*` 诊断接口。详细排障见[课堂子系统说明](TeachingFlow/classroom/README.md)。
+账号 HTTP 测试需单独启动临时后端，见 [前端测试说明](docs/frontend/README.md#构建与测试)。测试不使用日常用户数据库；离线业务链通过不能替代真实模型、联网图片、语音质量和 PPT 视觉验收。
 
 ## 仓库结构
 
 ```text
 MAT/
-├── app.py                    # FastAPI 服务启动入口
-├── setup.ps1                 # 依赖与出片工具准备
-├── start-app.ps1             # 启动检查与浏览器入口
-├── docs/                     # 项目文档（待继续完善）
-├── TeachingFlow/
-│   ├── flow.py               # 教学流水线 CLI
-│   ├── core/                 # 配置、蓝图、校验与产物管理
-│   ├── steps/                # 从范围解析到课件出片的各步骤
-│   ├── promptpack/           # 流水线专用提示词
-│   ├── fixtures/             # 离线样例
-│   ├── docs/                 # 流水线使用说明
-│   └── classroom/
-│       ├── app/              # HTTP 路由、WebSocket 与依赖装配
-│       ├── store/            # SQLite 结构、迁移与数据访问
-│       ├── studio/           # 课程扫描、备课与课堂运行时适配
-│       ├── course_plan.py    # 课程需求、大纲与单元设计的转换
-│       ├── course_builder.py # 建课状态机与逐课出片任务
-│       ├── webapp/           # Vue 源码与 dist 构建产物
-│       ├── deck/             # PPTX 解析与课件数据契约
-│       ├── director/         # 课堂决策与候选池
-│       ├── agent/            # 教学分支候选生成等角色能力
-│       ├── tests/            # 课堂子系统测试
-│       └── docs/             # 课堂详细设计
-├── PPT-Agent/                # 课件生成引擎
-├── PromptTemplate/           # 共享提示词模板与校验
-└── 集成路由V1.0/             # 独立的规则路由 CLI
+├── app.py                      # 统一后端启动入口
+├── setup.ps1 / start-app.ps1    # 环境准备与日常启动
+├── frontend/                   # 当前 Vue 学生端
+├── backend/
+│   ├── app/                    # 鉴权与教学业务 API、课堂运行时
+│   ├── modules/
+│   │   ├── teaching_flow/      # 教学流水线与课堂引擎
+│   │   ├── ppt_agent/          # PPT 生成引擎
+│   │   ├── prompt_template/    # 提示词模板库
+│   │   └── integration/        # 独立规则路由 CLI
+│   ├── tests/                  # 账号、教学业务与课堂测试
+│   ├── data/                   # SQLite 与本地会话密钥
+│   ├── storage/                # 课程、作业、媒体及旧目录归档
+│   └── .env                    # 本地模型配置（不提交）
+└── docs/                       # 需求、开发指南与技术资料
 ```
-
-`集成路由V1.0/router.py` 提供 `ppt / plan / sprint / lesson / qa` 五种路由，当前 Web 建课主线由 `course_builder.py` 与 TeachingFlow 负责。两种入口的使用范围见[集成路由说明](docs/02-router.md)。
 
 ## 数据与运行产物
 
 | 内容 | 默认位置 |
 | --- | --- |
-| 档案、课程、会话、进度、事件、生成任务和模型配置 | `TeachingFlow/state/classroom.sqlite` |
-| 课程大纲、单元设计、生成日志与课件交付件 | `TeachingFlow/runs/<日期>/<课程目录>/` |
-| 课件解析与备课结果 | `TeachingFlow/classroom/decks/<deck_id>/` 下的 `deck.json`、`plan.json` 和 `media/` |
-| 上传的原始课件 | `TeachingFlow/state/imports/<id>/` |
-| 语音缓存 | `TeachingFlow/classroom/.cache/tts/` |
+| 账号、档案、课程、会话、作业和学习记录 | `backend/data/mat.sqlite` |
+| 鉴权业务课程、生成作业、课件、报告与音频 | `backend/storage/` 中的业务目录 |
+| 独立流水线运行数据 | `backend/storage/teaching_flow/` |
+| 独立课堂工具数据 | `backend/storage/classroom/` |
+| PPT 工具运行数据 | `backend/storage/ppt_agent/` |
+| 独立集成路由产物 | `backend/storage/integration/` |
+| 迁移前的旧根目录归档 | `backend/storage/legacy/`，不参与运行 |
 
-数据库记录业务状态与文件位置，PPTX、图片和讲解计划保存在文件系统。备份课程时需要同时保留数据库和对应教学文件。
-
-运行数据库、`.env`、源 PPTX、媒体与大部分生成产物由 Git 忽略；部分课件的 `deck.json` 和 `plan.json` 作为样例随仓库保留，原文件与图片需另行准备。模型密钥保存在本地配置或数据库中，备份与提交时应注意其中的凭据。
+数据库记录业务状态、归属和文件位置，PPTX、图片、音频与脚本保存在文件系统。备份需要同时保留业务数据库和关联文件；旧匿名课堂库不自动导入当前学生账号。运行数据和本地配置不提交 Git。
 
 ## 文档导航
 
 | 想了解什么 | 阅读入口 |
 | --- | --- |
-| 教学流水线的参数、产物、续跑与调试 | [TeachingFlow 使用说明](TeachingFlow/docs/README.md) |
-| 流水线各步骤的数据契约与设计取舍 | [CHAIN.md](TeachingFlow/CHAIN.md) |
-| 课堂启动、配置、命令与排障 | [课堂子系统 README](TeachingFlow/classroom/README.md) |
-| Vue 前端开发、代理与构建 | [前端 README](TeachingFlow/classroom/webapp/README.md) |
-| 对话式建课与逐课出片 | [课程生成与渐进式课件](TeachingFlow/classroom/docs/课程生成与渐进式课件.md) |
-| 学生如何导入、上课与续学 | [课堂使用说明](TeachingFlow/classroom/docs/使用说明.md) |
-| 课堂状态机、分支、P/J/C 与 MCP | [课堂设计文档索引](TeachingFlow/classroom/docs/README.md) |
-| 课堂原始接口与数据模型设计 | [正式版设计](TeachingFlow/classroom/docs/正式版设计.md) |
-| 独立路由 CLI、配图和出片依赖 | [集成路由 V1.0](docs/02-router.md) |
-
-部分课堂文档仍包含 React、旧页面和早期配置说明，需随文档整理继续更新。新增功能或修改接口、数据结构时，应同步对应设计与使用说明。
+| 需求与业务约定 | [需求目录](docs/requirement/) |
+| 当前前端开发与代理 | [前端指南](docs/frontend/README.md) |
+| 当前统一后端启动与配置 | [后端指南](docs/backend/README.md) |
+| API、课堂和回放协议 | [接口契约](docs/backend/01-api-design.md) |
+| SQLite、画像快照和报告 | [数据库设计](docs/backend/02-database-design.md) |
+| 教学流水线参数、产物与续跑 | [TeachingFlow 使用说明](docs/backend/teaching-flow/README.md) |
+| 流水线数据契约与取舍 | [CHAIN](docs/backend/teaching-flow/CHAIN.md) |
+| 课堂状态机与原型技术资料 | [课堂文档索引](docs/backend/classroom/README.md) |
+| 独立路由 CLI 与出片依赖 | [集成路由](docs/backend/integration.md)、[详细参数](docs/02-router.md) |
+| 新旧路径与历史文档范围 | [迁移索引](docs/backend/migration-guide.md) |
 
 ## 当前边界
 
-- **学习档案**：当前用本地档案区分学习进度，账号认证和完整的个性化学习画像仍待建设。
-- **生成与降级**：建课在模型不可用时可走规则兜底；逐课出片失败后可按单元设计合成简版 PPT。任务完成不等同于完整 PPT-Agent 链路成功，应结合任务日志判断。
-- **语音**：`edge-tts` 的依赖、版本与网络决定能否发声；语音失败时降级为字幕。语音服务和教学模型分别配置。
-- **教学协同**：课堂已包含备课、决策与候选生成机制；导演和运行期候选生成分别由 `CLASSROOM_DIRECTOR`、`CLASSROOM_AGENT_C` 开启，默认关闭。课堂走向图展示讲解流程与分支。
-- **运行状态**：会话运行器和后台任务包含进程内状态，服务重启后未完成生成任务会标为中断。多进程、多机部署仍需额外设计。
+- **学习档案**：账号与问卷已持久化，课堂完成更新实际学习记录；时长和提问统计不等同于知识掌握程度。
+- **生成与降级**：缺少服务配置时可能明确降级；任务完成不等于真实 PPT-Agent 出片质量已验收，需要结合日志和产物确认。
+- **语音**：在线 TTS 受依赖与网络影响；失败时保留字幕，教学模型与语音分别配置。
+- **教学协同**：保留备课、决策与候选生成机制；后续角色和教学评价仍需讨论。
+- **运行状态**：作业与实时课堂包含进程内状态，开发阶段使用单 worker；重启后根据任务状态和 checkpoint 恢复，多机部署仍需额外设计。

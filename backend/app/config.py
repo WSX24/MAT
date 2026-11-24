@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import os
 import secrets
+from backend.modules import paths
 
 DEFAULT_ORIGINS = (
     "http://127.0.0.1:5173", "http://localhost:5173",
@@ -14,11 +15,18 @@ class Settings:
     secret_key: str
     cookie_secure: bool = False
     trusted_origins: tuple[str, ...] = DEFAULT_ORIGINS
+    storage_path: Path | None = None
+    teaching_offline: bool = False
+
+    @property
+    def storage_root(self) -> Path:
+        return self.storage_path or self.database_path.parent / "storage"
 
     @classmethod
     def from_environment(cls) -> "Settings":
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        database_path = Path(os.getenv("MAT_DATABASE_PATH", str(data_dir / "mat.sqlite")))
+        paths.load_backend_env()
+        data_dir = paths.BACKEND_ROOT / "data"
+        database_path = paths.runtime_path("MAT_DATABASE_PATH", data_dir / "mat.sqlite")
         secret = os.getenv("MAT_SECRET_KEY")
         if not secret:
             data_dir.mkdir(parents=True, exist_ok=True)
@@ -38,4 +46,6 @@ class Settings:
             cookie_secure=os.getenv("MAT_COOKIE_SECURE", "false").lower() == "true",
             trusted_origins=tuple(v.strip().rstrip("/") for v in origins.split(",") if v.strip())
             if origins is not None else DEFAULT_ORIGINS,
+            storage_path=paths.storage_root(),
+            teaching_offline=os.getenv("MAT_TEACHING_OFFLINE", "false").lower() in ("true", "1"),
         )

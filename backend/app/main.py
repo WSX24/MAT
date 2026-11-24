@@ -84,15 +84,28 @@ def auth_response(response: Response, settings: Settings, result, onboarding=Fal
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_environment()
     database = Database(settings.database_path)
+    from .teaching import TeachingService
+    from .teaching_runtime import ClassroomRuntime
+    from .teaching_routes import register_teaching
+    teaching = TeachingService(database, settings)
+    classroom = ClassroomRuntime(teaching)
 
     @asynccontextmanager
     async def lifespan(app):
         database.initialize()
-        yield
+        teaching.startup()
+        try:
+            yield
+        finally:
+            await classroom.shutdown()
+            await teaching.shutdown()
 
-    app = FastAPI(title="MAT 账号与学生档案", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="MAT 智能教学平台", version="0.2.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.database = database
+    app.state.teaching = teaching
+    app.state.classroom = classroom
+    register_teaching(app, current_session, require_csrf)
     limiter = AuthLimiter()
 
     @app.middleware("http")
@@ -129,7 +142,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health():
         with database.connect() as connection:
             connection.execute("SELECT 1")
-        return {"ok": True, "service": "mat-accounts", "version": "0.1.0"}
+        return {"ok": True, "service": "mat-backend", "version": "0.2.0"}
 
     @app.get("/api/v1/auth/csrf")
     def csrf(request: Request, response: Response):

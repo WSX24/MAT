@@ -37,6 +37,12 @@ const router = createRouter({
       meta: { bodyClass: 'workspace', requiresAuth: true },
       children: [
         {
+          path: 'units/:unitId',
+          name: 'app-unit',
+          component: LessonLearningView,
+          meta: { title: '课堂学习' },
+        },
+        {
           path: 'profile',
           name: 'app-profile',
           component: MyProfileView,

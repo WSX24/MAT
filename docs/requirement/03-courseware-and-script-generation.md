@@ -1,5 +1,7 @@
 # 需求 03：课件与授课脚本生成
 
+> 路径迁移说明：本文保留原需求／阶段设计的业务含义；当前源码入口、启动命令和运行目录见[迁移索引](../backend/migration-guide.md)。实现范围以现行 API 和数据库文档为准。
+
 ## 文档信息
 
 - 版本：0.3
@@ -246,10 +248,10 @@ PPT 失败时允许学生点击“重试生成”，仍读取固定教学设计�
 
 ## 11. 实施衔接说明
 
-现有后端已提供手动生成下一课、指定小节生成、后台任务、状态查询和部分重复请求拦截；“生成下一课”取按大纲顺序第一个没有 PPT 的小节，可继续作为手动快捷入口。已有 PPT 的小节拒绝再次生成，与本版不提供主动重新生成的范围一致；脚本失败后只重试脚本的能力仍需补齐。参考 [course_builder.py](../../TeachingFlow/classroom/course_builder.py) 与 [生成接口](../../TeachingFlow/classroom/app/routes/builder.py)。
+现有后端已提供手动生成下一课、指定小节生成、后台任务、状态查询和部分重复请求拦截；“生成下一课”取按大纲顺序第一个没有 PPT 的小节，可继续作为手动快捷入口。已有 PPT 的小节拒绝再次生成，与本版不提供主动重新生成的范围一致；脚本失败后只重试脚本的能力仍需补齐。参考 [course_builder.py](../../backend/modules/teaching_flow/classroom/course_builder.py) 与 [生成接口](../../backend/modules/teaching_flow/classroom/app/routes/builder.py)。
 
 现有出片结束会尝试备课，但备课失败未必将整体任务判为失败，需要按本文补齐两个阶段的准备状态和上课条件，以及跳课提醒、按学习状态切换的入口和完整回放。不新增首节或正常下课后的自动出片流程。
 
-当前逐小节教学设计的方向继续沿用；需要补齐的是在点击生成请求受理时，通过 SQLite 筛选相关画像并持久化任务快照，将固定设计和快照接入生成链路。画像变化不能转化为重新生成固定教学设计。当前脚本产物为 `plan.json`，供讲课引擎执行，相关 Markdown 是可阅读的导出文本。参考 [script_gen.py](../../TeachingFlow/classroom/script_gen.py)。
+当前逐小节教学设计的方向继续沿用；需要补齐的是在点击生成请求受理时，通过 SQLite 筛选相关画像并持久化任务快照，将固定设计和快照接入生成链路。画像变化不能转化为重新生成固定教学设计。当前脚本产物为 `plan.json`，供讲课引擎执行，相关 Markdown 是可阅读的导出文本。参考 [script_gen.py](../../backend/modules/teaching_flow/classroom/script_gen.py)。
 
 新增 `frontend/` 的课程生成仍使用演示数据，需接入真实任务。以上说明现有基础与差异，不表示目标流程已经实现或验收。

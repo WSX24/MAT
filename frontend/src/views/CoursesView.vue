@@ -1,35 +1,40 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { loadDemoCourses, physicsDemoCourse, type DemoCourse } from '../data/demoCourses'
+import { errorText, teaching } from '../api/teaching'
+import type { CourseSummary } from '../api/teachingTypes'
 
 type CycleFilter = 'all' | 'short' | 'long'
-
-const savedCourses = ref<DemoCourse[]>([])
+const savedCourses = ref<CourseSummary[]>([])
 const searchText = ref('')
 const cycleFilter = ref<CycleFilter>('all')
-
-onMounted(() => {
-  savedCourses.value = loadDemoCourses()
-})
-
-const courses = computed(() => [
-  physicsDemoCourse,
-  ...savedCourses.value.filter((course) => course.id !== physicsDemoCourse.id),
-])
+const loading = ref(true)
+const error = ref('')
+let disposed = false
+const courses = computed(() => savedCourses.value.map(course => ({
+  ...course,
+  cycle: course.outline?.weeks ? (course.outline.weeks <= 4 ? 'short' : 'long') : 'unknown',
+  createdAt: course.created_at ? new Date(course.created_at).toLocaleDateString('zh-CN') : '未提供',
+})))
 const visibleCourses = computed(() => {
   const keyword = searchText.value.trim().toLocaleLowerCase()
-
-  return courses.value.filter((course) => {
-    const matchesCycle = cycleFilter.value === 'all' || course.cycle === cycleFilter.value
-    const outlineText = course.units
-      .map((unit) => `${unit.title} ${unit.lessons.join(' ')}`)
-      .join(' ')
-    const matchesKeyword = !keyword || `${course.title} ${course.goal} ${outlineText}`.toLocaleLowerCase().includes(keyword)
-    return matchesCycle && matchesKeyword
+  return courses.value.filter(course => {
+    const outlineText = course.outline?.chapters.flatMap(chapter => [chapter.title, ...chapter.units.map(unit => unit.title)]).join(' ') ?? ''
+    return (cycleFilter.value === 'all' || course.cycle === cycleFilter.value)
+      && (!keyword || `${course.title} ${course.subject} ${course.goal ?? ''} ${outlineText}`.toLocaleLowerCase().includes(keyword))
   })
 })
-
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const response = await teaching.courses()
+    if (!disposed) savedCourses.value = response.items
+  } catch (cause) { if (!disposed) error.value = errorText(cause) }
+  finally { if (!disposed) loading.value = false }
+}
+onMounted(load)
+onBeforeUnmount(() => { disposed = true })
 </script>
 
 <template>
@@ -46,7 +51,9 @@ const visibleCourses = computed(() => {
       </RouterLink>
     </header>
 
-    <template v-if="courses.length">
+    <p v-if="loading" class="library-state" role="status">正在读取课堂…</p>
+    <p v-else-if="error" class="library-state library-state--error" role="alert">{{error}} <button class="clear-filters" type="button" @click="load">重新读取</button></p>
+    <template v-else-if="courses.length">
       <section class="library-overview" aria-label="课堂概览">
         <span class="overview-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24"><path d="M4 5.5c3.2-.9 5.9-.2 8 1.5 2.1-1.7 4.8-2.4 8-1.5v13c-3.2-.9-5.9-.2-8 1.5-2.1-1.7-4.8-2.4-8-1.5v-13Z" /><path d="M12 7v13" /></svg>
@@ -95,12 +102,12 @@ const visibleCourses = computed(() => {
                 <path class="cover-book-spine" d="M80 37v44" />
               </svg>
               <span class="cover-index">{{ String(index + 1).padStart(2, '0') }}</span>
-              <span class="cover-cycle">{{ course.cycle === 'short' ? '短期计划' : '长期计划' }}</span>
+              <span class="cover-cycle">{{ course.cycle === 'short' ? '短期计划' : course.cycle === 'long' ? '长期计划' : '学习计划' }}</span>
             </div>
 
             <div class="classroom-card-body">
               <div class="course-card-heading">
-                <span class="course-kind"><i />个性化课堂</span>
+                <span class="course-kind"><i />{{course.subject || '个性化课堂'}}</span>
               </div>
               <h3>{{ course.title }}</h3>
               <p class="classroom-goal">{{ course.goal }}</p>
@@ -254,4 +261,6 @@ const visibleCourses = computed(() => {
   .overview-copy span { max-width: 37ch; line-height: 1.5; }
   .empty-library { padding-inline: 4px; }
 }
+.library-state { padding: 55px 16px; color: var(--muted); text-align: center; font-size: 13px; line-height: 1.8; }
+.library-state--error { color: #b43a3a; }
 </style>

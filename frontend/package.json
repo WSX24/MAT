@@ -8,6 +8,7 @@
     "build": "vue-tsc -b && vite build",
     "test:accounts": "node scripts/account-smoke-test.cjs",
     "test:account-pages": "vitest run --config vitest.config.ts",
+    "test:teaching": "vitest run tests/teaching.flow.test.ts --config vitest.config.ts",
     "preview": "vite preview"
   },
   "dependencies": {

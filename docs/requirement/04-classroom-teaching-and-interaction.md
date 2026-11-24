@@ -1,5 +1,7 @@
 # 需求 04：课堂授课与互动
 
+> 路径迁移说明：本文保留原需求／阶段设计的业务含义；当前源码入口、启动命令和运行目录见[迁移索引](../backend/migration-guide.md)。实现范围以现行 API 和数据库文档为准。
+
 ## 文档信息
 
 - 版本：0.3
@@ -243,13 +245,13 @@ flowchart LR
 
 ## 9. 实施衔接说明
 
-现有课堂引擎已实现提问排队、段末答疑、没听懂后的重讲以及答疑后归位，需求中的相关交互应沿用。参考 [machine.py](../../TeachingFlow/classroom/machine.py)。
+现有课堂引擎已实现提问排队、段末答疑、没听懂后的重讲以及答疑后归位，需求中的相关交互应沿用。参考 [machine.py](../../backend/modules/teaching_flow/classroom/machine.py)。
 
-现有运行器和会话接口具备讲解推送、部分学习记录、小结与续学基础，普通进入会优先恢复进度；需要补齐正常讲完与主动提前结束的业务区分，以及“开始上课／继续上课／回放”入口和后端行为的一致性，不新增重新上课操作。参考 [runner.py](../../TeachingFlow/classroom/studio/runner.py) 和 [sessions.py](../../TeachingFlow/classroom/app/routes/sessions.py)。
+现有运行器和会话接口具备讲解推送、部分学习记录、小结与续学基础，普通进入会优先恢复进度；需要补齐正常讲完与主动提前结束的业务区分，以及“开始上课／继续上课／回放”入口和后端行为的一致性，不新增重新上课操作。参考 [runner.py](../../backend/modules/teaching_flow/classroom/studio/runner.py) 和 [sessions.py](../../backend/modules/teaching_flow/classroom/app/routes/sessions.py)。
 
 现有小结主要包含时长、覆盖页数、讲解单元数、问答数量和部分主题，不能视为已经具备本文的完整课堂报告、画像学习记录回写及统计更新。需要补齐报告与真实记录、知识点的关联，供后续手动出片时通过 SQLite 筛选相关画像；不增加下课后自动准备下一节的流程。当前供课堂执行的 `plan.json` 对应本文“授课脚本（讲稿）”，不要求另做一套独立讲稿流程。
 
-当前落库的部分文本会截短，每个会话的事件会裁剪为最近 500 条，尚不能支持完整历史回放。回放记录及独立内容归档需要另行实现。参考 [repo.py](../../TeachingFlow/classroom/store/repo.py)。新增 `frontend/` 的小节学习页目前还是内容占位，需要接入真实课堂与回放能力。
+当前落库的部分文本会截短，每个会话的事件会裁剪为最近 500 条，尚不能支持完整历史回放。回放记录及独立内容归档需要另行实现。参考 [repo.py](../../backend/modules/teaching_flow/classroom/store/repo.py)。新增 `frontend/` 的小节学习页目前还是内容占位，需要接入真实课堂与回放能力。
 
 ## 10. 待讨论事项
 

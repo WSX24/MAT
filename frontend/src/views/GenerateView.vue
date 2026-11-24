@@ -1,272 +1,131 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { saveDemoCourse, type DemoCourse, type DemoUnit } from '../data/demoCourses'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import AskCard from '../components/AskCard.vue'
+import RequirementConfirmCard from '../components/RequirementConfirmCard.vue'
+import { errorText, teaching } from '../api/teaching'
+import type { BuilderSession } from '../api/teachingTypes'
 
-type Message = {
-  id: number
-  role: 'assistant' | 'user'
-  note?: string
-  text: string
-  outline?: DemoUnit[]
-  files?: string[]
-}
-
+const route = useRoute()
 const router = useRouter()
-const chatLog = ref<HTMLElement | null>(null)
+const session = ref<BuilderSession | null>(null)
 const draft = ref('')
-const isBusy = ref(false)
-const showSettings = ref(false)
-const generatedCourse = ref<DemoCourse | null>(null)
-const isSaved = ref(false)
-const selectedModel = ref('智塾 3 Pro')
-const selectedCycle = ref<'short' | 'long'>('long')
-const selectedLevel = ref<'beginner' | 'intermediate'>('beginner')
-const messages = ref<Message[]>([])
-
-const models = [
-  { name: '智塾 3 Pro', description: '适合课程规划' },
-  { name: '通用推理模型', description: '适合复杂主题' },
-  { name: '轻量模型', description: '响应更快' },
-]
-
-let nextMessageId = 1
-let timers: number[] = []
+const sending = ref(false)
+const loading = ref(true)
+const error = ref('')
+const chatLog = ref<HTMLElement | null>(null)
 let disposed = false
+let timer:ReturnType<typeof setTimeout> | undefined
+const phase = computed(() => session.value?.phase ?? '')
+const generating = computed(() => ['generating_outline','generating_course'].includes(phase.value) || ['queued','running'].includes(session.value?.task?.status ?? ''))
+const busy = computed(() => sending.value || generating.value || loading.value)
+const finished = computed(() => phase.value === 'ready')
+const labels:Record<string,string> = {clarifying:'补充课程需求',confirming_requirements:'确认学习需求',generating_outline:'正在生成大纲',editing_outline:'确认课程大纲',generating_course:'正在编排各节教学设计',ready:'课程已保存'}
 
-function setTimer(callback: () => void, delay: number) {
-  const timer = window.setTimeout(() => {
-    timers = timers.filter((pending) => pending !== timer)
-    if (!disposed) callback()
-  }, delay)
-  timers.push(timer)
+function stopPolling() { if (timer) clearTimeout(timer); timer = undefined }
+function apply(next:BuilderSession) {
+  if (disposed) return
+  session.value = next
+  stopPolling()
+  if (generating.value) timer = setTimeout(() => { void refresh() },1200)
+  void nextTick(() => { if (chatLog.value) chatLog.value.scrollTop = chatLog.value.scrollHeight })
 }
-
-function scrollChatToBottom() {
-  void nextTick(() => {
-    if (chatLog.value) chatLog.value.scrollTop = chatLog.value.scrollHeight
-  })
-}
-
-function makeCourse(goal: string): DemoCourse {
-  const firstClause = goal.split(/[，。；;、]/)[0]?.trim() || goal.trim()
-  const title = firstClause.length > 26 ? `${firstClause.slice(0, 26)}…` : firstClause
-  const topic = title.replace(/^(我想(要)?|我希望|请帮我|帮我|想要|想学)/, '').trim() || title
-
-  const unitTitles = selectedCycle.value === 'short'
-    ? [
-        `${topic}：基础概念与核心方法`,
-        `${topic}：典型案例与专项练习`,
-        `${topic}：综合复习与阶段测验`,
-      ]
-    : [
-        `${topic}：基础概念与学习准备`,
-        `${topic}：核心方法与关键知识`,
-        `${topic}：典型案例与专项练习`,
-        `${topic}：综合复习与阶段测验`,
-      ]
-
-  return {
-    id: `demo-${Date.now()}`,
-    title: topic,
-    goal,
-    overview: `围绕「${topic}」的核心知识循序规划，从基础概念逐步过渡到应用练习，帮助你建立系统的知识框架。`,
-    units: unitTitles.map((unitTitle): DemoUnit => ({
-      title: unitTitle,
-      lessons: ['核心概念与基本原理', '典型例题与解题方法', '知识应用与巩固练习'],
-    })),
-    completedLessons: [],
-    createdAt: new Date().toLocaleDateString('zh-CN'),
-    model: selectedModel.value,
-    cycle: selectedCycle.value,
-    level: selectedLevel.value,
+async function refresh() {
+  if (!session.value || disposed) return
+  try { apply(await teaching.getBuilder(session.value.id)); error.value = '' }
+  catch (cause) {
+    if (disposed) return
+    error.value = errorText(cause)
+    if (generating.value) timer = setTimeout(() => { void refresh() },2500)
   }
 }
-
-function submitGoal(value = draft.value) {
-  const goal = value.trim()
-  if (!goal || isBusy.value) return
-
-  draft.value = ''
-  isBusy.value = true
-  isSaved.value = false
-  generatedCourse.value = null
-  messages.value.push({ id: nextMessageId++, role: 'user', text: goal })
-  scrollChatToBottom()
-
-  setTimer(() => {
-    const course = makeCourse(goal)
-    generatedCourse.value = course
-    messages.value.push({
-      id: nextMessageId++,
-      role: 'assistant',
-      note: '教师',
-      text: `我先根据你的目标整理了「${course.title}」的课程大纲，接下来继续准备配套材料。`,
-      outline: course.units,
-    })
-    scrollChatToBottom()
-
-    setTimer(() => {
-      isBusy.value = false
-      messages.value.push({
-        id: nextMessageId++,
-        role: 'assistant',
-        note: '课程材料已准备好',
-        text: '课程大纲和配套材料已经整理完成。你可以先保存课程，后续再继续完善讲义和课堂脚本。',
-        files: ['课程大纲.md', '课程课件.pptx', '课件说明.md'],
-      })
-      scrollChatToBottom()
-    }, 1250)
-  }, 650)
+async function send(value=draft.value) {
+  const text = value.trim()
+  if (!text || busy.value || finished.value) return
+  sending.value = true
+  error.value = ''
+  try {
+    const result = session.value ? await teaching.message(session.value,text) : await teaching.createBuilder(text)
+    draft.value = ''
+    apply(result)
+    await router.replace({name:'app-generate',query:{builder:result.id}})
+  } catch (cause) { error.value = errorText(cause) }
+  finally { sending.value = false }
 }
-
-function clearConversation() {
-  if (isBusy.value) return
-  messages.value = []
-  generatedCourse.value = null
-  isSaved.value = false
-  showSettings.value = false
-  draft.value = ''
-  nextMessageId = 1
+async function confirmRequirements(accepted:boolean,feedback='') {
+  if (!session.value || busy.value) return
+  sending.value = true
+  error.value = ''
+  try { apply(await teaching.confirmRequirements(session.value,accepted,feedback)) }
+  catch (cause) { error.value = errorText(cause) }
+  finally { sending.value = false }
 }
-
-function saveCourse() {
-  if (!generatedCourse.value || isSaved.value || isBusy.value) return
-  saveDemoCourse(generatedCourse.value)
-  isSaved.value = true
-  void router.push({ name: 'app-courses' })
+async function confirmOutline() {
+  if (!session.value || busy.value) return
+  sending.value = true
+  error.value = ''
+  try { apply(await teaching.confirmOutline(session.value)) }
+  catch (cause) { error.value = errorText(cause) }
+  finally { sending.value = false }
 }
-
-onBeforeUnmount(() => {
-  disposed = true
-  timers.forEach((timer) => window.clearTimeout(timer))
+function newConversation() {
+  if (busy.value) return
+  stopPolling(); session.value = null; draft.value = ''; error.value = ''
+  void router.replace({name:'app-generate'})
+}
+onMounted(async () => {
+  try {
+    const selected = typeof route.query.builder === 'string' ? route.query.builder : ''
+    if (selected) apply(await teaching.getBuilder(selected))
+    else {
+      const result = await teaching.listBuilders()
+      const active = result.items.find(item => item.phase !== 'ready')
+      if (active) apply(await teaching.getBuilder(active.id))
+    }
+  } catch (cause) { error.value = errorText(cause) }
+  finally { loading.value = false }
 })
+onBeforeUnmount(() => { disposed = true; stopPolling() })
 </script>
 
 <template>
   <section class="generate-workspace" aria-label="生成课堂">
     <header class="conversation-header">
-      <button class="new-chat-button" type="button" :disabled="isBusy" @click="clearConversation">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-        <span>新对话</span>
+      <button class="new-chat-button" type="button" :disabled="busy" @click="newConversation">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg><span>新对话</span>
       </button>
     </header>
-
-    <div ref="chatLog" class="conversation-scroll" :class="{ 'conversation-scroll--empty': !messages.length }" aria-live="polite">
-      <div v-if="!messages.length" class="welcome-state">
-        <span class="welcome-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M12 3.5 13.8 10l6.7 2-6.7 2-1.8 6.5L10.2 14l-6.7-2 6.7-2L12 3.5Z" /></svg>
-        </span>
-        <h1>今天想学点什么？</h1>
-        <p>告诉我学习主题、目标和时间安排，我会为你规划课程，并准备配套大纲与课件。</p>
+    <p v-if="loading" class="conversation-notice" role="status">正在读取课程规划…</p>
+    <p v-if="session?.degraded" class="conversation-notice" role="status">当前使用规则降级模式，请核对课程内容。</p>
+    <p v-if="error" class="teaching-error" role="alert">{{error}} <button v-if="session" class="teaching-text-button" @click="refresh">重新读取进度</button></p>
+    <div ref="chatLog" class="conversation-scroll" :class="{'conversation-scroll--empty':!session?.messages.length && !session?.outline}" aria-live="polite">
+      <div v-if="!session?.messages.length && !session?.outline && !loading" class="welcome-state">
+        <span class="welcome-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5 13.8 10l6.7 2-6.7 2-1.8 6.5L10.2 14l-6.7-2 6.7-2L12 3.5Z" /></svg></span>
+        <h1>今天想学点什么？</h1><p>告诉我学习主题、目标和时间安排，一起确认课程需求与大纲。</p>
       </div>
-
       <div v-else class="message-list">
-        <article v-for="message in messages" :key="message.id" class="chat-message" :class="`chat-message--${message.role}`">
-          <span v-if="message.role === 'assistant'" class="message-mark" aria-hidden="true">师</span>
-          <div class="message-content">
-            <div v-if="message.role === 'assistant' && message.note" class="message-label">{{ message.note }}</div>
-            <p class="message-text">{{ message.text }}</p>
-
-            <section v-if="message.outline" class="outline-card" aria-label="课程大纲预览">
-              <div class="outline-heading">
-                <strong>课程大纲</strong>
-                <span>{{ message.outline.length }} 个单元 · {{ message.outline.reduce((total, unit) => total + unit.lessons.length, 0) }} 个小节</span>
-              </div>
-              <ol>
-                <li v-for="(unit, index) in message.outline" :key="unit.title">
-                  <div class="outline-unit-heading">
-                    <span class="unit-number">{{ String(index + 1).padStart(2, '0') }}</span>
-                    <strong>{{ unit.title }}</strong>
-                  </div>
-                  <ol class="outline-lesson-list">
-                    <li v-for="(lesson, lessonIndex) in unit.lessons" :key="`${unit.title}-${lesson}`">
-                      <span class="lesson-number">{{ index + 1 }}.{{ lessonIndex + 1 }}</span>
-                      <span>{{ lesson }}</span>
-                    </li>
-                  </ol>
-                </li>
-              </ol>
-            </section>
-
-            <div v-if="message.files" class="result-card">
-              <span class="result-heading">本次生成</span>
-              <div class="file-list">
-                <span v-for="file in message.files" :key="file" class="file-chip">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.75h8l4 4v12.5H6zM14 3.75v4h4M9 13h6M9 16.5h6" /></svg>
-                  {{ file }}
-                </span>
-              </div>
-              <button v-if="generatedCourse && !isSaved" class="save-course-button" type="button" @click="saveCourse">保存到我的课程</button>
-              <span v-else-if="isSaved" class="saved-message">已保存到我的课程</span>
-            </div>
+        <article v-for="message in session?.messages ?? []" :key="message.id" class="chat-message" :class="'chat-message--'+message.role">
+          <span v-if="message.role!=='user'" class="message-mark" aria-hidden="true">师</span>
+          <div class="message-content"><div v-if="message.role!=='user'" class="message-label">课程教师</div><p class="message-text">{{message.text}}</p>
+            <AskCard v-if="message.tool?.name==='ask_user_question'" :tool="message.tool" :disabled="busy || finished" @answer="send" />
+            <RequirementConfirmCard v-else-if="message.tool?.name==='confirm_course_requirements'" :tool="message.tool" :disabled="busy || phase!=='confirming_requirements'" @accept="confirmRequirements(true)" @reject="confirmRequirements(false,$event)" />
           </div>
         </article>
-
-        <div v-if="isBusy" class="thinking-indicator" role="status">
-          <span class="message-mark" aria-hidden="true">师</span>
-          <span class="thinking-dots"><i /><i /><i /></span>
-          <span>{{ generatedCourse ? '正在准备配套课件…' : '正在整理课程大纲…' }}</span>
-        </div>
+        <section v-if="session?.outline" class="outline-card teaching-panel" aria-label="课程大纲">
+          <div class="outline-heading"><strong>{{session.outline.course_title || session.title || '课程大纲'}}</strong><span>{{session.outline.chapters.length}} 个单元</span></div>
+          <p v-if="session.outline.summary" class="conversation-notice">{{session.outline.summary}}</p>
+          <ol><li v-for="(chapter,index) in session.outline.chapters" :key="chapter.id || index"><div class="outline-unit-heading"><span class="unit-number">{{String(index+1).padStart(2,'0')}}</span><strong>{{chapter.title}}</strong></div><ol class="outline-lesson-list"><li v-for="(unit,n) in chapter.units" :key="unit.id || n"><span class="lesson-number">{{index+1}}.{{n+1}}</span><span>{{unit.title}}</span></li></ol></li></ol>
+          <template v-if="phase==='editing_outline'"><p class="conversation-notice">可继续通过对话调整。确认后，大纲与各节教学设计固定。</p><button class="save-course-button teaching-button--primary" :disabled="busy" @click="confirmOutline">确认大纲并保存课程</button></template>
+        </section>
+        <section v-if="finished" class="result-card"><strong class="result-heading">课程已保存</strong><p class="conversation-notice">大纲与各节教学设计已固定。请在课程中手动准备需要学习的小节课件。</p><RouterLink class="save-course-button" :to="{name:'app-course-detail',params:{id:session!.course_id}}">查看课程</RouterLink></section>
+        <div v-if="generating" class="thinking-indicator" role="status"><span class="message-mark" aria-hidden="true">师</span><span class="thinking-dots"><i/><i/><i/></span><span>{{labels[phase] || '正在处理'}} · {{Math.round(session?.task?.percent ?? 0)}}%</span></div>
+        <div v-else-if="['failed','interrupted'].includes(session?.task?.status ?? '')" class="teaching-error"><p>{{session?.task?.error || '本轮处理失败，请重试或继续对话。'}}</p><button v-if="phase==='confirming_requirements'" class="save-course-button" :disabled="busy" @click="confirmRequirements(true)">重试生成课程大纲</button></div>
       </div>
     </div>
-
-    <footer class="composer-area">
-      <section v-if="showSettings" class="settings-panel" aria-label="课程设置">
-        <div class="settings-panel-header">
-          <strong>课程偏好</strong>
-          <span>可随时调整</span>
-        </div>
-        <div class="setting-row">
-          <span class="setting-name">模型</span>
-          <div class="setting-choices">
-            <button v-for="model in models" :key="model.name" class="setting-choice" type="button" :disabled="isBusy" :aria-pressed="selectedModel === model.name" @click="selectedModel = model.name">
-              {{ model.name }}
-            </button>
-          </div>
-        </div>
-        <div class="setting-row">
-          <span class="setting-name">学习周期</span>
-          <div class="setting-choices">
-            <button class="setting-choice" type="button" :disabled="isBusy" :aria-pressed="selectedCycle === 'short'" @click="selectedCycle = 'short'">短期计划</button>
-            <button class="setting-choice" type="button" :disabled="isBusy" :aria-pressed="selectedCycle === 'long'" @click="selectedCycle = 'long'">长期计划</button>
-          </div>
-        </div>
-        <div class="setting-row">
-          <span class="setting-name">起点</span>
-          <div class="setting-choices">
-            <button class="setting-choice" type="button" :disabled="isBusy" :aria-pressed="selectedLevel === 'beginner'" @click="selectedLevel = 'beginner'">零基础</button>
-            <button class="setting-choice" type="button" :disabled="isBusy" :aria-pressed="selectedLevel === 'intermediate'" @click="selectedLevel = 'intermediate'">有基础</button>
-          </div>
-        </div>
-      </section>
-
-      <div class="composer-box">
-        <textarea
-          v-model="draft"
-          rows="2"
-          :disabled="isBusy"
-          placeholder="描述你想学习的主题、目标和时间安排…"
-          aria-label="描述课程学习目标"
-          @keydown.enter.exact.prevent="submitGoal()"
-        />
-        <div class="composer-toolbar">
-          <button class="settings-toggle" type="button" :aria-expanded="showSettings" :disabled="isBusy" @click="showSettings = !showSettings">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3m4 0h9M13 4v6M7 14v6" /></svg>
-            <span>课程偏好</span>
-            <span class="selected-model">{{ selectedModel }}</span>
-          </button>
-          <div class="composer-submit-group">
-            <span class="composer-hint">Enter 发送 · Shift + Enter 换行</span>
-            <button class="send-button" type="button" :disabled="isBusy || !draft.trim()" :aria-label="isBusy ? '正在生成课程' : '发送消息'" @click="submitGoal()">
-              <svg v-if="!isBusy" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7" /></svg>
-              <span v-else class="send-spinner" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      </div>
-      <p class="composer-disclaimer">当前为前端演示，暂未连接模型服务。</p>
-    </footer>
+    <footer class="composer-area"><div class="composer-box">
+      <textarea id="course-message" v-model="draft" rows="2" maxlength="6000" :disabled="busy || finished" :placeholder="phase==='editing_outline'?'想调整哪些章节或内容？通过对话告诉我…':'描述你想学习的主题、目标和时间安排…'" aria-label="描述课程学习目标" @keydown.enter.exact.prevent="send()"/>
+      <div class="composer-toolbar"><span class="conversation-notice composer-phase">{{labels[phase] || '规划你的学习课程'}}</span><div class="composer-submit-group"><span class="composer-hint">Enter 发送 · Shift + Enter 换行</span><button class="send-button" type="button" :disabled="busy || finished || !draft.trim()" :aria-label="sending?'正在发送':'发送消息'" @click="send()"><svg v-if="!sending" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7"/></svg><span v-else class="send-spinner" aria-hidden="true"/></button></div></div>
+    </div><p class="composer-disclaimer">先确认需求与大纲，保存课程后再手动准备课件。</p></footer>
   </section>
 </template>
 
@@ -419,4 +278,8 @@ onBeforeUnmount(() => {
   .generate-workspace { height: calc(100dvh - 120px); min-height: 420px; }
   .welcome-state { padding-block: 16px 20px; }
 }
+.conversation-notice { margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+.composer-phase { margin: 0; font-size: 11px; }
+.result-card { padding: 17px; }
+.outline-card .save-course-button { margin-top: 12px; }
 </style>

@@ -1,121 +1,127 @@
-# 后端开发指南
+# 后端开发与启动指南
 
-后端代码位于仓库根目录的 `backend/`，使用 FastAPI、Pydantic 和 SQLite，提供注册、登录、退出、问卷保存及基本资料编辑接口。
-
-PPT-Agent、TeachingFlow 和 PromptTemplate 仍在原目录，尚未迁入或接入此服务。当前账号功能不需要模型 API Key。
+统一后端位于`backend/`，使用FastAPI、Pydantic和SQLite。账号、学生档案、课程、大纲、教学设计、手动生成PPT、脚本备课、互动课堂与回放共用一个8001服务。前端Vue/Vite单独运行在5173。
 
 ## 第一次启动
 
-本项目已在 **Python 3.11** 下验证。在仓库根目录打开 PowerShell，安装依赖并启动：
+在仓库根目录打开PowerShell，使用同一个Python环境安装和启动。本业务与新增引擎测试已在Python3.11验证；部分旧测试需要3.11兼容引号，已作语义不变修正。PPT vendor自己的环境要求以其说明为准。
+
+已有ppt-master时，安装后端开发依赖即可：
 
 ```powershell
 python -m pip install -r backend/requirements-dev.txt
-python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8001 --reload
+python app.py --reload
 ```
 
-使用虚拟环境时，先激活环境，再执行以上命令；安装和启动应使用同一个 Python 解释器。
+`backend/requirements.txt`统一声明API、课堂和PPT运行依赖，`backend/requirements-dev.txt`再补充pytest等开发依赖，不引用根依赖文件。首次需要同时准备PPT vendor与前端时，可改用仓库根`setup.ps1`完成安装。它只在缺失时创建`backend/.env`，不会覆盖已有配置。
 
-看到 `Application startup complete` 后，打开：
+模型配置统一在`backend/.env`，填写可用的模型API配置；PPT实际生成另需根`ppt-master/skills/ppt-master`及其依赖。账号与档案操作本身不需要模型。模型密钥不入库、不返回前端。
 
-| 用途 | 地址 |
-| --- | --- |
-| 健康检查 | http://127.0.0.1:8001/api/health |
-| Swagger 接口文档 | http://127.0.0.1:8001/docs |
-
-健康检查应返回 `ok: true`、`service: mat-accounts`。首次启动会自动建立账号数据库，无需手动建表。
+首次启动自动建立schema2业务库；旧账号库schema1会先备份再增量升级。正常启动不会删除账号、问卷或学习资料，也不会导入旧课堂库。
 
 ## 后续常规启动
 
-在仓库根目录执行：
+仓库根目录执行：
 
 ```powershell
-python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8001 --reload
+python app.py --reload
 ```
 
-无需重复安装依赖。只有 requirements 文件更新或更换 Python 环境时，才重新执行安装命令。使用虚拟环境时，每次启动前先激活。
+也可执行`python app.py`启动同一个统一后端，默认8001。使用虚拟环境时先激活；只有依赖变化或更换环境才重新安装requirements。Ctrl+C停止服务，`--reload`仅用于本地开发。
 
-`--reload` 会在代码变化时自动重启服务。在当前终端按 **Ctrl+C** 停止，已保存的账号和资料不会删除。
-
-同一端口只启动一份服务。如果健康检查已经能访问，说明服务正在运行，无需重复执行启动命令；要重启时，先停止旧服务，再运行上述命令。
-
-新账号服务使用 **8001** 端口，与旧课堂服务的 8000 区分。根目录旧 `start-app.ps1` 不会启动这里的服务。前端启动见[前端开发指南](../frontend/README.md)。
-
-## 开发入口
-
-| 要开发的部分 | 代码入口 |
-| --- | --- |
-| 路由、请求入口与统一错误响应 | [main.py](../../backend/app/main.py) |
-| 注册、登录、会话与档案读写 | [services.py](../../backend/app/services.py) |
-| 请求／响应类型和字段校验 | [schemas.py](../../backend/app/schemas.py) |
-| 用户、登录会话、基本档案、分科档案实体 | [models.py](../../backend/app/models.py) |
-| SQLite 建表、连接及版本检查 | [database.py](../../backend/app/database.py) |
-| 密码哈希、会话期限及 CSRF 签名 | [security.py](../../backend/app/security.py) |
-| 年级、九科能力代码和偏好选项 | [profile_catalog.json](../../backend/app/profile_catalog.json) |
-| 本地配置 | [config.py](../../backend/app/config.py) |
-| 后端测试 | [test_accounts.py](../../backend/tests/test_accounts.py) |
-
-接口字段和错误码查[API 设计](01-api-design.md)，表结构查[数据库设计](02-database-design.md)。其中课程与课堂部分属于后续规划，实际已实现接口以本服务 Swagger 为准。
-
-## 数据与配置
-
-默认数据库是 `backend/data/mat.sqlite`，包含用户、登录会话、学生基本档案和分科档案四张业务表，以及版本表 `meta`。重启后保留数据。
-
-原课堂数据库 `TeachingFlow/state/classroom.sqlite` 独立保留，本阶段没有迁移。不要将账号服务指向旧课堂库。
-
-默认配置可直接本地启动。需要调整时，在启动服务的终端设置环境变量：
-
-| 环境变量 | 默认行为 |
-| --- | --- |
-| `MAT_DATABASE_PATH` | 使用 `backend/data/mat.sqlite` |
-| `MAT_SECRET_KEY` | 自动生成并保留在 `backend/data/.csrf-secret`；自行设置时至少 32 字符 |
-| `MAT_COOKIE_SECURE` | `false`，适用于本机 HTTP；HTTPS 环境设为 `true` |
-| `MAT_TRUSTED_ORIGINS` | 允许 localhost／127.0.0.1 的 HTTP 5173、8001 来源；自定义值用逗号分隔 |
-
-例如，前端改到 5174 时：
+需要同时启动两端：
 
 ```powershell
-$env:MAT_TRUSTED_ORIGINS = 'http://127.0.0.1:5174,http://127.0.0.1:8001'
-python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8001 --reload
+powershell -ExecutionPolicy Bypass -File .\start-app.ps1
 ```
 
-本服务读取进程环境变量，**不自动加载 `.env`**。数据库和本机密钥已由 `.gitignore` 排除。
+脚本启动Vite5173与统一后端8001，默认打开前端；加`--no-browser`关闭自动打开。已有5173进程会保留，退出时只清理本次脚本创建的前端进程。前端开发细节见[前端指南](../frontend/README.md)。
+
+| 检查 | 地址／结果 |
+| --- | --- |
+| 健康检查 | http://127.0.0.1:8001/api/health，`ok: true` |
+| Swagger | http://127.0.0.1:8001/docs |
+| OpenAPI | http://127.0.0.1:8001/openapi.json |
+| 业务前端 | http://127.0.0.1:5173 |
+
+健康响应为`service: mat-backend`、`version: 0.2.0`，与统一FastAPI应用版本一致。
+
+## 代码入口与职责
+
+| 部分 | 入口 |
+| --- | --- |
+| 应用生命周期、账号API | [backend/app/main.py](../../backend/app/main.py) |
+| 注册、会话、档案 | [services.py](../../backend/app/services.py)、[schemas.py](../../backend/app/schemas.py) |
+| 教学HTTP／WebSocket边界 | [teaching_routes.py](../../backend/app/teaching_routes.py) |
+| 建课、固定设计、画像筛选、PPT和备课作业 | [teaching.py](../../backend/app/teaching.py) |
+| 实时课堂、checkpoint、完整归档、报告与统计 | [teaching_runtime.py](../../backend/app/teaching_runtime.py) |
+| SQLite初始化／版本升级 | [database.py](../../backend/app/database.py)、[teaching_schema.py](../../backend/app/teaching_schema.py) |
+| 教学业务实体 | [teaching_models.py](../../backend/app/teaching_models.py) |
+| 课程生成与课堂引擎 | [backend/modules/teaching_flow](../../backend/modules/teaching_flow) |
+| PPT生成执行器 | [backend/modules/ppt_agent](../../backend/modules/ppt_agent) |
+| 提示词库 | [backend/modules/prompt_template](../../backend/modules/prompt_template) |
+| 路径与旧运行目录兼容 | [paths.py](../../backend/modules/paths.py) |
+
+TeachingFlow、PPT-Agent、PromptTemplate和独立集成路由的实现统一位于backend/modules；原根目录已归档，不再作为兼容入口。教学CLI使用`python -m backend.modules.teaching_flow.flow --help`；旧未鉴权课堂应用没有挂载到统一后端。
+
+课程链路：对话澄清→确认需求→生成大纲→确认并生成固定设计→保存课程→学生手动生成某节PPT与脚本→开始或继续上课→自然完成报告→更新画像→回放。第一节及后续节的PPT都需手动触发，本版不重新生成已有PPT。
+
+## 数据、配置与文件
+
+| 环境变量 | 默认／用途 |
+| --- | --- |
+| MAT_DATABASE_PATH | backend/data/mat.sqlite；账号和教学统一SQLite |
+| MAT_STORAGE_PATH | backend/storage；课程、生成作业、课件、音频等文件 |
+| MAT_SECRET_KEY | 默认持久化backend/data/.csrf-secret；自行指定至少32字符 |
+| MAT_COOKIE_SECURE | 本机HTTP为false，HTTPS设true |
+| MAT_TRUSTED_ORIGINS | localhost／127.0.0.1的HTTP5173与8001，覆盖时逗号分隔 |
+| MAT_TEACHING_OFFLINE | 默认false；true仅用于可控离线链路测试 |
+| PPT_AGENT_ENV_FILE | 默认backend/.env；引擎模型配置 |
+
+应用、流水线、PPT和独立路由的入口均自动加载`backend/.env`，已有非空进程环境变量优先。首次从`backend/.env.example`初始化本地配置；引擎通过`PPT_AGENT_ENV_FILE`兼容自定义配置路径，默认仍为`backend/.env`。修改配置后重启；不在终端打印真实密钥。
+
+原根目录及旧库归档至`backend/storage/legacy/`；独立工具的运行目录分别为`backend/storage/teaching_flow/`、`classroom/`、`ppt_agent/`、`integration/`。统一业务文件进入backend/storage，库中保存路径与归属，接口返回鉴权下载地址。不要把MAT_DATABASE_PATH指向旧课堂库，也不要手动合并两份不同结构的库。
+
+当前作业队列和实时课堂按单个服务进程运行；开发阶段不要使用多worker启动。已中断作业由启动恢复逻辑标记失败以便重试，课堂由checkpoint续学。
 
 ## 接口联调
 
-浏览器从前端 5173 进入，Vite 将 `/api` 转发到本服务。登录使用固定 7 天的 HttpOnly Cookie，退出会撤销当前会话。
+浏览器从5173进入，Vite将`/api`与`/ws`代理到8001。账号采用固定7天HttpOnly Cookie；写请求获取`/api/v1/auth/csrf`后携带`X-CSRF-Token`并满足可信Origin校验。
 
-写请求先获取 `/api/v1/auth/csrf`，保留 Cookie，并携带 `X-CSRF-Token` 和可信来源；注册、登录也适用。前端已有统一封装，直接使用 Swagger 或其他接口工具时，需要自行满足这些条件。
+档案修改与教学写操作还携带`X-Expected-User`，防止标签页切换账号后误写。档案和建课对话的修改使用`expected_revision`，409冲突应重新读取，不能自动覆盖。
 
-档案更新使用 `expected_revision` 检查版本，使用 `X-Expected-User` 检查账号是否切换。冲突返回 409，不应自动重试覆盖。请求示例、字段清空及科目删除规则见[API 设计](01-api-design.md#5-学生画像与学习资料接口)。
+API详细请求、状态和回放协议见[接口契约](01-api-design.md)，表结构与画像筛选见[数据库设计](02-database-design.md)。首次课程保存只形成大纲和设计；生成PPT时冻结画像，后续上课不会重写既有课件。
 
-## 自动化测试
+## 自动化验证
 
-在仓库根目录执行，测试会自动创建临时数据库：
+在仓库根目录：
 
 ```powershell
-python -m pytest backend/tests -q
+python -m pytest backend/tests backend/modules/tests -q
 ```
 
-需要同时验证前端 HTTP 调用与页面流程时，按[独立测试环境说明](../../backend/README.md#自测)启动临时 18001 服务，再运行前端测试。不要让这些测试指向日常账号库。
+测试使用临时数据库和产物目录，包含账号隔离、schema1升级、建课、PPT／脚本状态、断线恢复、报告幂等及完整回放。新增引擎测试还验证画像进入实际S4prompt、动态脚本checkpoint和超过10次问答的累计统计。
 
-测试覆盖和已取得的结果集中记录在[实现与自测记录](03-account-implementation-and-testing.md)。
+离线测试验证控制流程与数据一致性；真实模型出片、联网图片、供应商语音质量需要另做实际验收，不应把离线结果描述成真实服务已验证。
+
+文档与旧目录的对应关系见[迁移索引](migration-guide.md)；原账号专项实现与历史测试记录保留在[账号实现记录](03-account-implementation-and-testing.md)，其中“未接入教学”的范围描述仅对应当时阶段。
 
 ## 常见问题
 
-| 问题 | 处理方式 |
+| 问题 | 处理 |
 | --- | --- |
-| `No module named backend` | 回到仓库根目录运行 uvicorn，不能在 `backend/` 内照抄相同模块路径 |
-| 缺少 FastAPI、email_validator 等依赖 | 确认安装与启动使用同一 Python 环境，再安装 requirements |
-| WinError 10013 或 8001 端口已占用 | 先用下方命令检查监听进程；若本项目服务已运行可直接使用，要重启则先在旧终端按 Ctrl+C |
-| 写请求返回 403 | 检查 Origin、CSRF Cookie 和请求头；本机 HTTP 不要启用 Secure Cookie |
-| 初始化提示已有非账号数据库 | 检查 `MAT_DATABASE_PATH` 是否错误地指向旧数据库 |
-| 修改 `.env` 后未生效 | 在启动终端设置进程环境变量，再重启服务 |
+| No module named backend | 回到仓库根目录执行命令，或使用根app.py |
+| WinError10013／端口占用 | 先确认8001是否已有MAT；重启先停止原终端，不要结束所有Python进程 |
+| 写请求403 | 检查Origin、CSRF Cookie及请求头，本机HTTP不启用Secure Cookie |
+| 409 account_changed | 当前Cookie账号已切换，刷新后重新读取资料 |
+| 409 out_of_order | 让学生确认跳课后再次提交confirm_out_of_order=true |
+| PPT成功但不能上课 | 检查script_status；失败只重试脚本 |
+| 缺模型或vendor | 检查backend/.env、ppt-master路径和首次依赖安装；离线测试模式不能替代真实生成 |
+| 后端8001已起但页面404 | 前端独立Vite5173；当前后端不托管dist |
 
-检查 8001 是否已有服务监听：
+检查端口：
 
 ```powershell
 Get-NetTCPConnection -LocalPort 8001 -State Listen -ErrorAction SilentlyContinue |
     Select-Object LocalAddress, LocalPort, OwningProcess
 ```
-
-有输出时先确认进程归属。不要重复启动，也不要仅根据 10013 就改用管理员权限或结束所有 Python 进程。

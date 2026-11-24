@@ -1,31 +1,43 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { loadDemoCourses, physicsDemoCourse, type DemoCourse } from '../data/demoCourses'
+import { actionLabels, errorText, teaching } from '../api/teaching'
+import type { CourseDetail, UnitView } from '../api/teachingTypes'
 
 const route = useRoute()
-const courses = ref<DemoCourse[]>([])
-
-onMounted(() => {
-  courses.value = loadDemoCourses()
+const course = ref<CourseDetail | null>(null)
+const loading = ref(true)
+const error = ref('')
+let disposed = false
+let version = 0
+let timer: ReturnType<typeof setTimeout> | undefined
+const chapters = computed(() => course.value?.chapters?.length ? course.value.chapters : [{title:'课程内容',units:course.value?.units ?? []}])
+const lessonCount = computed(() => chapters.value.reduce((total, chapter) => total + chapter.units.length, 0))
+const cycleLabel = computed(() => {
+  const weeks = course.value?.outline?.weeks
+  return weeks ? `${weeks <= 4 ? '短期计划' : '长期计划'} · ${weeks} 周` : '周期未提供'
 })
-
-const course = computed(() => {
-  const courseId = String(route.params.id ?? '')
-  return courses.value.find((item) => item.id === courseId)
-    ?? (courseId === physicsDemoCourse.id ? physicsDemoCourse : undefined)
-})
-
-const cycleLabel = computed(() => course.value?.cycle === 'short' ? '短期计划' : '长期计划')
-const levelLabel = computed(() => course.value?.level === 'beginner' ? '零基础起步' : '已有学习基础')
-const lessonCount = computed(() => course.value?.units.reduce((total, unit) => total + unit.lessons.length, 0) ?? 0)
-const overviewText = computed(() => course.value?.overview
-  ?? `围绕「${course.value?.title ?? ''}」的核心内容逐步展开，帮助你建立系统的知识框架。`)
-
-function isLessonComplete(unitIndex: number, lessonIndex: number) {
-  return course.value?.completedLessons?.includes(`${unitIndex + 1}.${lessonIndex + 1}`) ?? false
+const levelLabel = computed(() => course.value?.outline?.student_level || '基础未提供')
+const overviewText = computed(() => course.value?.outline?.summary || course.value?.goal || '课程概述未提供')
+function preparationLabel(unit: UnitView) {
+  const names: Record<string, string> = {ready:'已准备',not_started:'未准备',missing:'未准备',running:'生成中',queued:'排队中',failed:'失败',interrupted:'已中断'}
+  return `PPT ${names[unit.preparation.ppt_status] || unit.preparation.ppt_status} · 脚本 ${names[unit.preparation.script_status] || unit.preparation.script_status}`
 }
-
+async function load() {
+  const current = ++version
+  if (timer) clearTimeout(timer)
+  try {
+    const response = await teaching.course(String(route.params.id))
+    if (disposed || current !== version) return
+    course.value = response
+    error.value = ''
+    if (response.units.some(unit => unit.action === 'view_preparation')) timer = setTimeout(() => { void load() }, 1800)
+  } catch (cause) { if (!disposed && current === version) error.value = errorText(cause) }
+  finally { if (!disposed && current === version) loading.value = false }
+}
+onMounted(load)
+watch(() => route.params.id, () => { course.value = null; loading.value = true; void load() })
+onBeforeUnmount(() => { disposed = true; version++; if (timer) clearTimeout(timer) })
 </script>
 
 <template>
@@ -35,6 +47,8 @@ function isLessonComplete(unitIndex: number, lessonIndex: number) {
       返回我的课堂
     </RouterLink>
 
+    <p v-if="loading" class="detail-load-state" role="status">正在读取课程…</p>
+    <p v-if="error" class="detail-load-state detail-load-state--error" role="alert">{{error}} <button class="clear-filters" type="button" @click="load">重新读取</button></p>
     <template v-if="course">
       <header class="detail-hero">
         <div class="detail-hero-copy">
@@ -75,7 +89,7 @@ function isLessonComplete(unitIndex: number, lessonIndex: number) {
                 <h2>学习目标</h2>
               </div>
             </div>
-            <p>{{ course.goal }}</p>
+            <p>{{course.goal || course.outline?.goal || '学习目标未提供'}}</p>
           </section>
 
           <section class="detail-section">
@@ -84,31 +98,32 @@ function isLessonComplete(unitIndex: number, lessonIndex: number) {
                 <span class="section-kicker">COURSE OUTLINE</span>
                 <h2>课程大纲</h2>
               </div>
-              <span class="outline-count">{{ course.units.length }} 个单元 · {{ lessonCount }} 个小节</span>
+              <span class="outline-count">{{ chapters.length }} 个单元 · {{ lessonCount }} 个小节</span>
             </div>
+            <p class="outline-guidance">大纲与各节教学设计已固定。选择小节手动准备课件，完成后再开始上课。</p>
             <ol class="unit-list">
-              <li v-for="(unit, index) in course.units" :key="unit.title" class="unit-item">
+              <li v-for="(unit, index) in chapters" :key="unit.title" class="unit-item">
                 <div class="unit-heading">
                   <span class="unit-copy">
-                    <span class="unit-label">第 {{ index + 1 }} 单元 · {{ unit.lessons.length }} 个小节</span>
+                    <span class="unit-label">第 {{ index + 1 }} 单元 · {{ unit.units.length }} 个小节</span>
                     <strong>{{ unit.title }}</strong>
                   </span>
                 </div>
                 <ol class="lesson-list" :aria-label="`${unit.title}的小节`">
-                  <li v-for="(lesson, lessonIndex) in unit.lessons" :key="`${unit.title}-${lesson}`">
+                  <li v-for="(lesson, lessonIndex) in unit.units" :key="lesson.id">
                     <RouterLink
                       class="lesson-entry"
-                      :to="{ name: 'app-lesson', params: { id: course.id, unitNumber: index + 1, lessonNumber: lessonIndex + 1 } }"
-                      :aria-label="`${lesson}，第 ${index + 1} 单元第 ${lessonIndex + 1} 小节，${isLessonComplete(index, lessonIndex) ? '已完成' : '未完成'}，进入学习`"
+                      :to="{ name: 'app-unit', params: { unitId: lesson.id } }"
+                      :aria-label="`${lesson.title}，第 ${index + 1} 单元第 ${lessonIndex + 1} 小节，${lesson.learning.status === 'completed' ? '已完成' : '未完成'}，进入学习`"
                     >
                       <span
                         class="lesson-status"
-                        :class="isLessonComplete(index, lessonIndex) ? 'lesson-status--done' : 'lesson-status--todo'"
+                        :class="lesson.learning.status === 'completed' ? 'lesson-status--done' : 'lesson-status--todo'"
                         aria-hidden="true"
-                      >{{ isLessonComplete(index, lessonIndex) ? '✓' : '未' }}</span>
+                      >{{ lesson.learning.status === 'completed' ? '✓' : '未' }}</span>
                       <span class="lesson-index" aria-hidden="true">{{ index + 1 }}.{{ lessonIndex + 1 }}</span>
-                      <span class="lesson-title">{{ lesson }}</span>
-                      <span class="lesson-action">进入学习<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg></span>
+                      <span class="lesson-title">{{lesson.title}}<small class="lesson-preparation">{{preparationLabel(lesson)}}</small><small v-if="lesson.job?.error" class="lesson-error">{{lesson.job.error}}</small></span>
+                      <span class="lesson-action">{{actionLabels[lesson.action]}}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg></span>
                     </RouterLink>
                   </li>
                 </ol>
@@ -123,9 +138,9 @@ function isLessonComplete(unitIndex: number, lessonIndex: number) {
             <dl>
               <div><dt>学习周期</dt><dd>{{ cycleLabel }}</dd></div>
               <div><dt>学习起点</dt><dd>{{ levelLabel }}</dd></div>
-              <div><dt>课程模型</dt><dd>{{ course.model }}</dd></div>
-              <div><dt>单元 / 小节</dt><dd>{{ course.units.length }} / {{ lessonCount }}</dd></div>
-              <div><dt>创建时间</dt><dd>{{ course.createdAt }}</dd></div>
+              <div><dt>学科 / 学段</dt><dd>{{course.subject}}<template v-if="course.stage"> / {{course.stage}}</template></dd></div>
+              <div><dt>单元 / 小节</dt><dd>{{ chapters.length }} / {{ lessonCount }}</dd></div>
+              <div><dt>创建时间</dt><dd>{{course.created_at ? new Date(course.created_at).toLocaleDateString('zh-CN') : '未提供'}}</dd></div>
             </dl>
           </section>
           <RouterLink class="back-to-library" :to="{ name: 'app-courses' }">
@@ -136,10 +151,10 @@ function isLessonComplete(unitIndex: number, lessonIndex: number) {
       </div>
     </template>
 
-    <section v-else class="detail-not-found">
+    <section v-else-if="!loading && !error" class="detail-not-found">
       <span class="not-found-mark" aria-hidden="true">?</span>
       <h1>没有找到这门课堂</h1>
-      <p>课堂可能已被移除，或者当前浏览器没有保存这门课堂。</p>
+      <p>课堂可能已被移除，或当前账号无法访问。</p>
       <RouterLink class="btn btn-primary" :to="{ name: 'app-courses' }">返回我的课堂</RouterLink>
     </section>
   </div>
@@ -227,4 +242,11 @@ function isLessonComplete(unitIndex: number, lessonIndex: number) {
   .lesson-action { font-size: 0; }
   .lesson-action svg { width: 16px; height: 16px; }
 }
+.detail-load-state { padding: 35px 0; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.detail-load-state--error,.lesson-error { color: #b43a3a; }
+.lesson-entry { width: 100%; }
+.lesson-list li { align-items: stretch; }
+.lesson-preparation,.lesson-error { display: block; margin-top: 3px; font-size: 10px; }
+.outline-guidance { color: var(--meta); font-size: 11px; line-height: 1.8; margin-bottom: 18px; }
+.clear-filters { color: var(--accent); border: 0; background: none; cursor: pointer; }
 </style>
