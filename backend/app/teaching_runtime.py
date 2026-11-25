@@ -122,7 +122,14 @@ class ClassroomRuntime:
             details["topics"] = recap.get("topics", [])
             details["qa_pairs"] = recap.get("qa_pairs", [])
             details["report_url"] = f"/api/v1/sessions/{session_id}/report"
-            connection.execute("INSERT INTO learning_records VALUES (?,?,?,?,?,?,?,?)", ("lr-" + uuid4().hex, owner, unit["course_id"], unit["id"], session_id, unit["knowledge_json"], dumps(details), now))
+            record_id = "lr-" + uuid4().hex
+            connection.execute("INSERT INTO learning_records VALUES (?,?,?,?,?,?,?,?)", (record_id, owner, unit["course_id"], unit["id"], session_id, unit["knowledge_json"], dumps(details), now))
+            # Durable intent belongs to the completion transaction; embedding
+            # happens later in the single retrieval worker, never in this lock.
+            try:
+                self.teaching.retrieval.enqueue_record(connection,owner,record_id)
+            except Exception as error:
+                log.warning("Learning index enqueue deferred (%s); startup will reconcile",type(error).__name__)
             connection.execute("INSERT INTO learning_stats VALUES (?,?,?,?,?,?) ON CONFLICT(owner_user_id) DO UPDATE SET completed_lessons=completed_lessons+1,study_sec=study_sec+excluded.study_sec,qa_count=qa_count+excluded.qa_count,reexplain_count=reexplain_count+excluded.reexplain_count,updated_at=excluded.updated_at", (owner, 1, recap.get("elapsed_sec", 0), recap.get("qa_count", 0), reexplains, now))
             previous = connection.execute("SELECT r.id,u.title FROM learning_records r JOIN units u ON u.id=r.unit_id JOIN courses c ON c.id=r.course_id WHERE r.owner_user_id=? AND c.subject IS ? ORDER BY r.rowid DESC LIMIT 10", (owner, course["subject"])).fetchall()
             summary = "最近已完成：" + "、".join(row["title"] for row in previous)

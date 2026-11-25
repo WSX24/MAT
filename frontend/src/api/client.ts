@@ -32,12 +32,13 @@ async function fetchCsrf() {
   await decode(response)
 }
 
-export async function apiRequest<T>(path: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+export async function apiRequest<T>(path: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
   try {
     const write = method !== 'GET'
     if (write && !csrfToken) await fetchCsrf()
     const send = () => fetch('/api/v1' + path, {
       method, credentials: 'same-origin', cache: 'no-store',
+      ...(signal ? { signal } : {}),
       headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers, ...(write ? { 'X-CSRF-Token': csrfToken! } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
@@ -49,6 +50,7 @@ export async function apiRequest<T>(path: string, method = 'GET', body?: unknown
     }
     return await decode(response) as T
   } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
     if (error instanceof ApiError) throw error
     throw new ApiError(0, 'network_error', '无法连接账号服务，请确认 backend 已启动')
   }

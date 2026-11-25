@@ -1,6 +1,6 @@
 # 后端数据库设计
 
-本文描述当前 `backend/` 已实现的账号、学生画像、课程、课件准备与课堂数据库，供实体、接口和数据维护共同核对。更新日期：2026-11-23。
+本文描述当前 `backend/` 的账号、学生画像、课程、课件准备、课堂和学习索引数据库，供实体、接口和数据维护共同核对。更新日期：2026-11-25；当前 schema3 在原 schema2 基础上新增索引任务与片段表，第 10 节说明实际结构与 Chroma 分工。
 
 账号建表见 [database.py](../../backend/app/database.py)，教学增量结构见 [teaching_schema.py](../../backend/app/teaching_schema.py)；实体见 [models.py](../../backend/app/models.py) 与 [teaching_models.py](../../backend/app/teaching_models.py)。教学业务见 [teaching.py](../../backend/app/teaching.py) 和 [teaching_runtime.py](../../backend/app/teaching_runtime.py)。接口字段见[API 设计](01-api-design.md)。
 
@@ -9,8 +9,8 @@
 | 项目 | 当前实现 |
 | --- | --- |
 | 数据库 | SQLite，默认 backend/data/mat.sqlite |
-| 版本 | PRAGMA user_version=2；meta.schema_version=2 |
-| 业务表 | 4张账号／档案表，另有第7节中的课程、准备、课堂及学习数据表 |
+| 版本 | PRAGMA user_version=3；meta.schema_version=3 |
+| 业务表 | 4张账号／档案表、15张教学业务表、2张检索辅助表；共21张业务表 |
 | 元数据表 | meta |
 | 连接 | 每次操作独立连接，启用外键，连接超时 10 秒 |
 | 并发 | WAL；资料写入使用 BEGIN IMMEDIATE 和 revision 校验 |
@@ -199,13 +199,13 @@ SQLite 只检查 JSON 对象结构，代码白名单、整数值域及拒绝布�
 | student_subject_profiles | 复合主键(user_id, subject)、JSON 对象 CHECK | 用户隔离下的科目唯一性 |
 | 所有 user_id 外键 | 引用 users.id；每个连接启用 foreign_keys | 防止产生无所属用户的行 |
 
-当前没有声明 ON DELETE CASCADE，也没有账号删除接口。不能假设删除用户会级联清空所有数据。JSON 内没有额外索引或向量索引，本阶段不引入向量数据库。
+当前没有声明 ON DELETE CASCADE，也没有账号删除接口。不能假设删除用户会级联清空所有数据。SQLite 内不直接保存向量列；schema3 的任务和片段目录及独立 Chroma 向量索引见第 10 节。
 
-连接采用 WAL，SQLite 仍以单个写事务为主；本阶段按本机单进程服务运行设计。完整建表SQL维护在database.py和teaching_schema.py，本文提供字段字典。
+连接采用 WAL，SQLite 仍以单个写事务为主；本阶段按本机单进程服务运行设计。完整建表SQL维护在database.py、teaching_schema.py和retrieval/schema.py，本文提供字段字典。
 
-首次启动自动初始化，重启不清库。版本1至2有备份及增量建表；后续补列仍需显式迁移，CREATE TABLE IF NOT EXISTS不会修改已有列。启动与配置见[后端引导](README.md)。
+首次启动自动初始化，重启不清库。schema1升级保留原教学迁移备份，schema2升级前新增before-retrieval-v3备份；后续补列仍需显式迁移，CREATE TABLE IF NOT EXISTS不会修改已有列。启动与配置见[后端引导](README.md)。
 
-## 7. 教学业务表（schema 2）
+## 7. 教学业务表（schema2 引入，schema3 保留）
 
 ```mermaid
 erDiagram
@@ -488,7 +488,7 @@ PPT与讲稿文件引用和归属。文件本体在磁盘，前端使用鉴权ar
 | 学习统计只累加一次 | classroom_reports主键与learning_records.session_id唯一，报告与统计在同一事务中更新 |
 | 回放只读取历史 | 读取classroom_events，不运行Runner、不更新画像 |
 
-画像筛选从本节知识点和设计前置知识出发，用SQLite json_each按知识点精确匹配同一学生已完成的学习记录，最多取最近10条匹配记录。附带当前学段、相关科目自评、教学偏好及相关统计，以约6000字符预算截取摘要和少量问答，保存sources_json与selection_policy_json。当前不是向量语义检索，没有匹配的历史会明确标记缺失，不自动编造。
+画像筛选已接入本地中文 embedding 和 Chroma：先固定当前学生、相关学科和请求时允许的已完成记录集合，检索片段并回查 SQLite 校验来源，最多选5个片段、每课堂最多2个，再按约6000字符预算整理基础资料和相关历史。相关记录最多10条，统计按课堂去重。sources_json 保留实际采用的记录ID；selection_policy_json保存模型、索引版本、来源距离、请求范围和降级依据。显式关闭、离线测试或检索失败时仍使用SQLite精确匹配降级，不把故障误报为没有历史。
 
 PPT链路S4的选页和逐页大纲从本作业student_profile.json读取快照；脚本备课及课堂LLM使用同一快照。固定设计确定教学内容，画像调整讲解难度、节奏、例子和补缺。画像文字作为不可信背景，不能覆盖系统指令。
 
@@ -502,4 +502,78 @@ PPT链路S4的选页和逐页大纲从本作业student_profile.json读取快照�
 
 测试使用临时库和临时storage：`python -m pytest backend/tests backend/modules/tests -q`。覆盖账号库升级备份、归属隔离、不可变设计和快照、重复任务、失败恢复、断线续学、完整回放和报告幂等。离线通过不等于已验证真实模型输出和PPT视觉质量。
 
-[原目标设计快照](plans/database-target-design.md)仅作历史参考；当前结构以schema2 SQL和本契约为准。
+[原目标设计快照](plans/database-target-design.md)仅作历史参考；当前结构以schema3 SQL和本契约为准。
+
+## 10. 学习记录向量索引
+
+实现说明及维护流程见 [backend/learning-record-vector-search-plan.md](../../backend/learning-record-vector-search-plan.md)。SQLite 是报告、学习记录和统计的正式来源；Chroma 是可重建索引，不替代业务库。下述两表已加入 [retrieval/schema.py](../../backend/app/retrieval/schema.py)，由 schema3 迁移创建。
+
+### 10.1 learning_index_jobs · 索引任务
+
+| 字段 | SQLite类型 | 约束／用途 |
+| --- | --- | --- |
+| id | TEXT | PK，按记录、源哈希和索引版本稳定计算 |
+| owner_user_id | TEXT | NOT NULL，FK users.id |
+| record_id | TEXT | NOT NULL，FK learning_records.id |
+| source_hash | TEXT | NOT NULL，实际索引来源的内容哈希 |
+| index_version | TEXT | NOT NULL，模型和分段等配置签名 |
+| status | TEXT | NOT NULL，pending／running／ready／failed，默认pending |
+| attempts | INTEGER | NOT NULL，默认0，CHECK>=0 |
+| last_error | TEXT | 可空，失败异常类型，不保存密钥 |
+| created_at | TEXT | NOT NULL |
+| updated_at | TEXT | NOT NULL |
+
+UNIQUE(record_id,source_hash,index_version) 保证重复完成或补录不增加同版本任务；按版本、状态、更新时间索引待处理任务，按用户、记录、版本索引来源。
+
+### 10.2 learning_chunks · 学习片段目录
+
+| 字段 | SQLite类型 | 约束／用途 |
+| --- | --- | --- |
+| id | TEXT | PK，按任务与片段序号稳定计算，也是Chroma文档ID |
+| index_job_id | TEXT | NOT NULL，FK learning_index_jobs.id |
+| owner_user_id | TEXT | NOT NULL，FK users.id |
+| record_id | TEXT | NOT NULL，FK learning_records.id |
+| session_id | TEXT | NOT NULL，FK sessions.id |
+| kind | TEXT | NOT NULL，overview／narration／qa／question／reexplain |
+| source_locator_json | TEXT | NOT NULL，CHECK(json_valid)，来源字段或事件序号范围与part |
+| text | TEXT | NOT NULL，带学科／标题上下文的真实片段，默认最多320 token |
+| content_hash | TEXT | NOT NULL，片段文字哈希 |
+| index_version | TEXT | NOT NULL |
+| ordinal | INTEGER | NOT NULL，CHECK>=0 |
+| created_at | TEXT | NOT NULL |
+
+UNIQUE(index_job_id,ordinal) 保证片段序号幂等；按用户、记录和版本建立索引。SQLite保存来源定位和文字，方便核验、快照冻结和向量重建，不从相似度生成新的学习事实。
+
+### 10.3 Chroma collection 与元数据
+
+默认位置为 `<MAT_STORAGE_PATH>/vector_index/`，由单个后端服务进程管理，目录有独占锁。PPT子进程不打开索引，运行中维护同一目录前应先停止后端。
+
+每个文档对应一个学习片段，存向量、检索文本及 owner_user_id、subject、record_id、index_job_id 元数据。session、课程、小节和具体定位通过 SQLite 关联核验，不只信任索引元数据。
+
+当前索引版本由模型名称及revision、归一化、cosine距离和分段规则签名确定，collection名称含版本签名。默认本地模型 BAAI/bge-small-zh-v1.5 的 revision 为7999e1d3359715c523056ef9478215996d62a620；配置变更形成新版本，不混写不同模型向量。
+
+### 10.4 不可变画像快照
+
+现有 profile_snapshots 保持不可变，使用已有JSON列承载检索结果：
+
+- payload_json：基础画像、所选 matched_excerpts 文字、相关记录摘要、去重后的局部统计、缺失或降级说明；仍受约6000字符预算约束。
+- sources_json：沿用实际采用的学习记录ID数组，不将旧数组改为另一种类型。
+- selection_policy_json：method、model、revision、index_version、distance、门槛、hits、fallback、requested_at和allowed_record_ids，以及记录数与字符预算。hits关联实际采用的记录，包含片段ID、来源定位、距离等审计信息。
+
+快照保存选中文字，生成时不重新查向量库。旧快照不UPDATE，脚本重试也不重新选材。请求时先固定一致性读取的来源集合，之后补索引不能把新完成课堂加入原请求。
+
+### 10.5 一致性、迁移和恢复
+
+报告、学习记录、统计与索引任务同 SQLite 事务提交；向量化在提交后执行。SQLite和Chroma没有共同事务，通过任务状态、幂等文档ID和重试恢复。全部片段写入后才标ready；ready任务若丢失向量，补录会重建。源内容变更或失效后，回查拒绝旧版本残留索引。
+
+首次补录已有记录；启动发现遗漏并将中断running任务恢复pending，不每次全量重算。后台失败最多自动尝试3次，维护补录和生成前补录可再次尝试。失败不丢失报告、不重复累计统计。
+
+schema2升级前在业务库同级backups目录建立before-retrieval-v3备份；schema1升级保留原before-teaching-v2备份规则。原用户、资料、报告、生成快照和成功课件保留。Chroma内部数据库不能与mat.sqlite合并或直接修改。
+
+备份以正式SQLite和业务产物为基础，向量索引可从正式资料重建。原始记录删除、旧索引物理清理和多进程服务部署不是本轮新增的学生功能。模型、运行索引和备份不提交Git。
+
+## 11. 课件准备进展文件
+
+生成任务的正式状态、阶段和百分比仍保存在 preparation_jobs，本次加载页优化不增加业务表、不改变 schema3。每个任务在自己的受控 work_dir 下维护 `progress_updates.json`，原子替换保存最近最多 60 条结构化工作说明（seq、at、stage、percent、message）。文件不包含原始模型推理或日志，不能通过任意路径下载接口直接访问。
+
+GET 小节及准备状态接口在校验归属后返回该任务的 updates；文件缺失或损坏时按空数组处理，不能影响课件产出或覆盖数据库状态。文件关联既有任务目录，不注册为可下载学习产物。任务重新进入时复用同一进展，脚本重试可追加新说明，成功课件不因此重做。

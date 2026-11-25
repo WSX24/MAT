@@ -6,12 +6,12 @@
 
 ## 第一次启动
 
-项目已在 Node.js 24、npm 11 下验证。在仓库根目录打开 PowerShell：
+项目已在 Node.js 24、npm 11 下验证。新成员需要跑完整平台时，先按[根目录首次启动指南](../../README.md#第一次启动新开发者从这里开始)使用 setup 准备环境。只准备前端时，在仓库根目录打开 PowerShell：
 
 ```powershell
 cd frontend
-npm ci
-npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+npm.cmd ci
+npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
 终端显示地址后，打开 [首页](http://127.0.0.1:5173/) 或 [登录／注册页](http://127.0.0.1:5173/auth)。
@@ -24,7 +24,7 @@ npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 
 ```powershell
 cd frontend
-npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
 首次换电脑、重建 Node 环境或 `package-lock.json` 更新后，再运行 `npm ci`。页面和样式修改会热更新；停止服务在对应终端按 **Ctrl+C**。
@@ -86,7 +86,7 @@ $env:VITE_API_TARGET = 'http://127.0.0.1:8011'
 npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-HTTP 与 WebSocket 共用这个代理目标。浏览器访问端口改变时，还需要把实际页面来源加入后端允许的来源，见[后端配置](../backend/README.md#数据与配置)。部署构建产物时，也要由部署服务配置对应的 `/api` 和 `/ws` 转发；Vite 开发代理不会被打包到 `dist/`。
+HTTP 与 WebSocket 共用这个代理目标。浏览器访问端口改变时，还需要把实际页面来源加入后端允许的来源，见[后端配置](../backend/README.md#数据配置与文件)。也可在仓库根目录使用 `start-app.ps1 -BackendPort 8011 -FrontendPort 5174`，自动配置本次两端端口和来源。部署构建产物时，也要由部署服务配置对应的 `/api` 和 `/ws` 转发；Vite 开发代理不会被打包到 `dist/`。
 
 ## 构建与测试
 
@@ -123,3 +123,7 @@ npm run test:account-pages
 | 课堂一直连接中 | 在浏览器网络面板检查 `/ws/classroom/…`，确认代理支持 WebSocket |
 | 声音没有自动播放 | 点击课堂“播放声音”，允许浏览器在用户操作后播放 |
 | 课堂提示被其他页面占用 | 回到原课堂页面，避免同一会话被多个标签页同时使用 |
+
+## 课件准备加载页
+
+加载页按后端任务状态展示阶段估算进度，并逐步呈现工作说明。正常约 1.5 秒轮询一次 `/api/v1/units/{id}/ppt`；查询断线保留进度并退避重试，切页／隐藏／卸载时停止，返回可见页面立即刷新。动效不产生虚构百分比，减少动态效果设置下关闭流光和位移动画。业务规则见[需求 03](../requirement/03-courseware-and-script-generation.md)第 5.1 节，响应字段见[API](../backend/01-api-design.md)第 6.3 节。

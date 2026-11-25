@@ -19,6 +19,7 @@ from .errors import ApiError
 from .security import utc_now
 from .services import read_profile
 from .processes import ProcessExecutionError, record_diagnostic, run_logged_process
+from .preparation_progress import append_update, read_updates, PipelineProgress
 
 _MATERIALIZE_LOCK = threading.RLock()
 log = logging.getLogger(__name__)
@@ -69,6 +70,9 @@ class TeachingService:
         self.root = settings.storage_root.resolve()
         self.tasks: dict[str, asyncio.Task] = {}
         self.preparation_lock = asyncio.Lock()
+        self.request_locks = {}
+        from .retrieval.service import LearningRetrieval
+        self.retrieval = LearningRetrieval(database, settings)
 
     def startup(self):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -84,6 +88,7 @@ class TeachingService:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        await self.retrieval.shutdown()
 
     def spawn(self, key, coroutine):
         task = asyncio.create_task(coroutine)
@@ -345,18 +350,19 @@ class TeachingService:
             design = connection.execute("SELECT design_json FROM unit_designs WHERE unit_id=?", (unit_id,)).fetchone()
             return self.unit_view(connection, unit, owner) | {"design": loads(design[0], {})}
 
-    @staticmethod
-    def job_view(row):
-        return {key: row.get(key) for key in ("id", "unit_id", "course_id", "snapshot_id", "status", "ppt_status", "script_status", "stage", "percent", "error", "created_at", "updated_at")} | {"degraded": bool(row.get("degraded"))}
+    def job_view(self, row):
+        directory = Path(row["work_dir"]).resolve() if row.get("work_dir") else None
+        updates = read_updates(directory) if directory and directory.is_relative_to(self.root) else []
+        return {key: row.get(key) for key in ("id", "unit_id", "course_id", "snapshot_id", "status", "ppt_status", "script_status", "stage", "percent", "error", "created_at", "updated_at")} | {"degraded": bool(row.get("degraded")),"updates":updates}
 
     def preparation(self, owner, unit_id):
         unit = self.unit(owner, unit_id)
         return {"unit_id": unit_id, "has_ppt": unit["preparation"]["ppt_status"] == "ready", "job": unit["job"], "preparation": unit["preparation"], "ppt_url": unit.get("ppt_url"), "script_url": unit.get("script_url")}
 
-    def _snapshot(self, connection, owner, unit):
-        profile = asdict(read_profile(connection, owner))
-        course = owned(connection, "courses", unit["course_id"], owner)
-        design = loads(connection.execute("SELECT design_json FROM unit_designs WHERE unit_id=?", (unit["id"],)).fetchone()[0], {})
+    def _snapshot(self, connection, owner, unit, context=None, selection=None):
+        profile = context["profile"] if context else asdict(read_profile(connection, owner))
+        course = context["course"] if context else owned(connection, "courses", unit["course_id"], owner)
+        design = context["design"] if context else loads(connection.execute("SELECT design_json FROM unit_designs WHERE unit_id=?", (unit["id"],)).fetchone()[0], {})
         knowledge = loads(unit["knowledge_json"], []) + list(design.get("prerequisites") or [])
         knowledge = [str(value) for value in knowledge][:40]
         subject_profiles = [item for item in profile["subject_profiles"] if item["subject"] == course["subject"] or item["subject"] in (course["subject"] or "")]
@@ -367,6 +373,14 @@ class TeachingService:
             student["preference_notes"] = student["preference_notes"][:400]
         student["subject_profiles"] = subject_profiles
         rows = connection.execute("SELECT r.* FROM learning_records r WHERE r.owner_user_id=? AND EXISTS(SELECT 1 FROM json_each(r.knowledge_json) a JOIN json_each(?) b ON a.value=b.value) ORDER BY r.created_at DESC LIMIT 10", (owner, dumps(knowledge))).fetchall()
+        if context is not None:
+            if selection is not None and not selection.trace.get("fallback"):
+                rows = selection.records
+            else:
+                rows = [row for row in context["history"] if set(loads(row["knowledge_json"], [])) & set(knowledge)][:10]
+        # Revalidate ownership/completion before publishing the frozen input;
+        # Chroma hit metadata is never an authorization boundary.
+        rows = [row for row in rows if connection.execute("SELECT 1 FROM learning_records r JOIN sessions s ON s.id=r.session_id WHERE r.id=? AND r.owner_user_id=? AND s.owner_user_id=? AND s.completion_reason='natural_completion'", (row["id"],owner,owner)).fetchone()]
         records, sources = [], []
         # SQL matches full names; only the model-facing description is shortened.
         # The complete immutable teaching design is a separate, unchanged input.
@@ -379,8 +393,16 @@ class TeachingService:
             selected["summary"] = str(details.get("summary", ""))[:300]
             selected["qa_pairs"] = [{"q": str(pair.get("q", ""))[:300], "a": str(pair.get("a", ""))[:700]} for pair in details.get("qa_pairs", [])[-3:]]
             matched_points = [str(name)[:80] for name in loads(row["knowledge_json"], []) if name in knowledge][:20]
+            if isinstance(row, dict) and row.get("matched_excerpts"):
+                # The selected QA/lecture excerpts already carry the relevant
+                # evidence; do not spend the budget on an unrelated QA tail.
+                selected["qa_pairs"] = []
+                selected["matched_excerpts"] = [{"id":item["id"],"kind":item["kind"],"text":item["text"]} for item in row["matched_excerpts"]]
+                matched_points = [str(name)[:80] for name in loads(row["knowledge_json"], [])][:20]
             record = {"id": row["id"], "session_id": row["session_id"], "knowledge_points": matched_points, "details": selected}
             records.append(record)
+            while len(selected.get("matched_excerpts",[])) > 1 and len(dumps(payload)) > 5800:
+                selected["matched_excerpts"].pop()
             if len(dumps(payload)) > 6000:
                 records.pop()
                 continue
@@ -396,29 +418,73 @@ class TeachingService:
             records.pop()
             sources.pop()
         payload["learning_stats"] = {"related_lessons": len(records), "qa_count": sum(item["details"].get("qa_count", 0) for item in records), "study_sec": sum(item["details"].get("elapsed_sec", 0) for item in records)}
+        policy = dict(selection.trace) if selection is not None else {"method":"sqlite_knowledge_match"}
+        policy.update(max_records=10,max_chars=6000)
+        if context:
+            policy["requested_at"] = context["requested_at"]
+            policy["allowed_record_ids"] = [row["id"] for row in context["history"]]
+        policy["hits"] = [hit for hit in policy.get("hits",[]) if hit.get("record_id") in sources]
+        if policy.get("fallback") not in (None,"retrieval_disabled"):
+            payload["missing"] = ["学习历史检索暂不可用，已按有限规则筛选已有资料；完整记录仍保存在学习档案中"]
+        # Recheck after the final stats and failure notice, not before them.
+        while records and len(dumps(payload)) > 6000:
+            records.pop()
+            sources.pop()
+            payload["learning_stats"] = {"related_lessons":len(records),"qa_count":sum(item["details"].get("qa_count",0) for item in records),"study_sec":sum(item["details"].get("elapsed_sec",0) for item in records)}
+        while payload["target_knowledge"] and len(dumps(payload)) > 6000:
+            payload["target_knowledge"].pop()
+        retained = {excerpt["id"] for record in records for excerpt in record["details"].get("matched_excerpts",[])}
+        policy["hits"] = [hit for hit in policy.get("hits",[]) if hit.get("id") in retained]
         snapshot_id, now = "sn-" + uuid4().hex, utc_now()
-        connection.execute("INSERT INTO profile_snapshots VALUES (?,?,?,?,?,?,?,?,?)", (snapshot_id, owner, unit["id"], profile["profile_revision"], dumps(design), dumps(payload), dumps(sources), dumps({"method": "sqlite_knowledge_match", "max_records": 10, "max_chars": 6000}), now))
+        connection.execute("INSERT INTO profile_snapshots VALUES (?,?,?,?,?,?,?,?,?)", (snapshot_id, owner, unit["id"], profile["profile_revision"], dumps(design), dumps(payload), dumps(sources), dumps(policy), now))
         return snapshot_id
 
+    def _check_preparation(self, connection, owner, unit_id, confirm_out_of_order):
+        unit = owned_unit(connection, unit_id, owner)
+        if unit["ppt_status"] == "ready":
+            raise ApiError(409, "ppt_exists", "PPT 已生成，不提供重新生成；脚本失败时请只重试脚本")
+        existing = connection.execute("SELECT * FROM preparation_jobs WHERE unit_id=? AND status IN ('queued','running')", (unit_id,)).fetchone()
+        if existing:
+            return unit, self.job_view(dict(existing))
+        previous = connection.execute("SELECT u.id FROM units u WHERE u.course_id=? AND u.order_index<? AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.unit_id=u.id AND s.completion_reason='natural_completion') LIMIT 1", (unit["course_id"], unit["order_index"])).fetchone()
+        if previous and not confirm_out_of_order:
+            raise ApiError(409, "out_of_order", "前面还有未学完的小节，跳课可能缺少前置知识，是否仍生成本节课件？")
+        return unit, None
+
     async def start_ppt(self, owner, unit_id, confirm_out_of_order=False):
-        with self.database.connect() as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
-            unit = owned_unit(connection, unit_id, owner)
-            if unit["ppt_status"] == "ready":
-                raise ApiError(409, "ppt_exists", "PPT 已生成，不提供重新生成；脚本失败时请只重试脚本")
-            existing = connection.execute("SELECT * FROM preparation_jobs WHERE unit_id=? AND status IN ('queued','running')", (unit_id,)).fetchone()
-            if existing:
-                return self.job_view(dict(existing))
-            previous = connection.execute("SELECT u.id FROM units u WHERE u.course_id=? AND u.order_index<? AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.unit_id=u.id AND s.completion_reason='natural_completion') LIMIT 1", (unit["course_id"], unit["order_index"])).fetchone()
-            if previous and not confirm_out_of_order:
-                raise ApiError(409, "out_of_order", "前面还有未学完的小节，跳课可能缺少前置知识，是否仍生成本节课件？")
-            snapshot_id = self._snapshot(connection, owner, unit)
-            job_id, now = "pj-" + uuid4().hex, utc_now()
-            directory = self.root / owner / "jobs" / job_id
-            connection.execute("INSERT INTO preparation_jobs(id,owner_user_id,course_id,unit_id,snapshot_id,status,ppt_status,script_status,stage,work_dir,created_at,updated_at) VALUES (?,?,?,?,?,'queued','queued','not_started','等待生成',?,?,?)", (job_id, owner, unit["course_id"], unit_id, snapshot_id, str(directory), now, now))
-            connection.execute("UPDATE units SET ppt_status='queued',script_status='not_started' WHERE id=?", (unit_id,))
-        self.spawn(job_id, self._prepare_job(owner, job_id))
-        return self.preparation(owner, unit_id)["job"]
+        # Serialize only the same student's same lesson, not all preparations.
+        lock = self.request_locks.setdefault((owner,unit_id),asyncio.Lock())
+        async with lock:
+            with self.database.connect() as connection:
+                connection.execute("BEGIN")
+                unit, existing = self._check_preparation(connection,owner,unit_id,confirm_out_of_order)
+                if existing:
+                    return existing
+                requested_at = utc_now()
+                course = owned(connection,"courses",unit["course_id"],owner)
+                design = loads(connection.execute("SELECT design_json FROM unit_designs WHERE unit_id=?",(unit_id,)).fetchone()[0],{})
+                history = [row for row in self.retrieval.capture(connection,owner,course["subject"]) if row["created_at"]<=requested_at]
+                context = {"requested_at":requested_at,"profile":asdict(read_profile(connection,owner)),"course":course,"design":design,"history":history}
+            # No model inference, Chroma access or waiting inside a DB transaction.
+            knowledge = loads(unit["knowledge_json"],[]) + list(design.get("prerequisites") or [])
+            queries = [unit["title"]+"\n"+"；".join(str(value) for value in knowledge)]
+            objectives = {key:design[key] for key in ("objectives","learning_objectives","teaching_objectives","summary","overview") if design.get(key)}
+            if objectives:
+                queries.append(unit["title"]+"\n"+dumps(objectives))
+            selection = await self.retrieval.select(history,queries)
+            with self.database.connect() as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+                unit, existing = self._check_preparation(connection,owner,unit_id,confirm_out_of_order)
+                if existing:
+                    return existing
+                snapshot_id = self._snapshot(connection,owner,unit,context,selection)
+                job_id, now = "pj-"+uuid4().hex,utc_now()
+                directory = self.root/owner/"jobs"/job_id
+                connection.execute("INSERT INTO preparation_jobs(id,owner_user_id,course_id,unit_id,snapshot_id,status,ppt_status,script_status,stage,work_dir,created_at,updated_at) VALUES (?,?,?,?,?,'queued','queued','not_started','等待生成',?,?,?)", (job_id,owner,unit["course_id"],unit_id,snapshot_id,str(directory),now,now))
+                connection.execute("UPDATE units SET ppt_status='queued',script_status='not_started' WHERE id=?",(unit_id,))
+            self._job_update(job_id,stage="等待生成",percent=0)
+            self.spawn(job_id,self._prepare_job(owner,job_id))
+            return self.preparation(owner,unit_id)["job"]
 
     async def retry_script(self, owner, unit_id):
         with self.database.connect() as connection, connection:
@@ -435,6 +501,7 @@ class TeachingService:
         return self.preparation(owner, unit_id)["job"]
 
     def _job_update(self, job_id, **fields):
+        message = fields.pop("progress_message",None)
         permitted = {"status", "ppt_status", "script_status", "stage", "percent", "error", "degraded", "pptx_path", "deck_dir"}
         if not fields.keys() <= permitted:
             raise ValueError("Invalid preparation field")
@@ -442,6 +509,12 @@ class TeachingService:
             connection.execute("UPDATE preparation_jobs SET " + ",".join(name + "=?" for name in fields) + ",updated_at=? WHERE id=?", (*fields.values(), utc_now(), job_id))
             row = connection.execute("SELECT unit_id,ppt_status,script_status FROM preparation_jobs WHERE id=?", (job_id,)).fetchone()
             connection.execute("UPDATE units SET ppt_status=?,script_status=? WHERE id=?", (row["ppt_status"], row["script_status"], row["unit_id"]))
+            progress = dict(connection.execute("SELECT work_dir,stage,percent FROM preparation_jobs WHERE id=?",(job_id,)).fetchone())
+        if progress["work_dir"] and "stage" in fields:
+            try:
+                append_update(progress["work_dir"],progress["stage"],progress["percent"],message)
+            except (OSError,ValueError,TypeError):
+                log.warning("Could not persist public preparation progress: %s",job_id)
 
     async def _prepare_job(self, owner, job_id, script_only=False):
         async with self.preparation_lock:
@@ -453,7 +526,7 @@ class TeachingService:
             directory = Path(job["work_dir"])
             directory.mkdir(parents=True, exist_ok=True)
             try:
-                self._job_update(job_id, status="running", stage="生成 PPT" if not script_only else "重试授课脚本", percent=5)
+                self._job_update(job_id, status="running", stage="生成 PPT" if not script_only else "重试授课脚本", percent=5 if not script_only else 70)
                 if script_only:
                     pptx = safe_path(job["pptx_path"], self.root)
                 else:
@@ -472,7 +545,8 @@ class TeachingService:
                 self._artifact(owner, unit["id"], job_id, "deck", deck_dir / "deck.json")
                 with self.database.connect() as connection, connection:
                     connection.execute("UPDATE units SET deck_dir=?,slides=?,est_sec=?,plan_source=?,prepared_at=? WHERE id=?", (str(deck_dir), result.get("slides"), result.get("est_sec"), result.get("plan_source"), utc_now(), unit["id"]))
-                self._job_update(job_id, status="succeeded", script_status="ready", deck_dir=str(deck_dir), degraded=int(self.settings.teaching_offline or result.get("degraded", False)), stage="课件和脚本已就绪", percent=100, error=None)
+                self._job_update(job_id, stage="保存课件与脚本",percent=95)
+                self._job_update(job_id, status="succeeded", script_status="ready", deck_dir=str(deck_dir), degraded=int(self.settings.teaching_offline or result.get("degraded", False) or loads(snapshot["selection_policy_json"], {}).get("fallback") not in (None,"retrieval_disabled")), stage="课件和脚本已就绪", percent=100, error=None)
             except asyncio.CancelledError:
                 self._job_update(job_id, status="interrupted", error="服务停止，任务中断")
                 raise
@@ -515,6 +589,8 @@ class TeachingService:
             (directory / "pipeline.log").touch(exist_ok=True)
             design = loads(snapshot["design_json"], {})
             payload = loads(snapshot["payload_json"], {})
+            policy = loads(snapshot["selection_policy_json"], {})
+            record_diagnostic(diagnostics,"learning_context_selected",method=policy.get("method"),record_count=len(payload.get("learning_records",[])),fallback=policy.get("fallback"))
             (directory / "student_profile.json").write_text(dumps(payload), encoding="utf-8")
             (directory / "teaching_design.json").write_text(dumps(design), encoding="utf-8")
             output = directory / (unit["id"] + "-" + job["id"] + ".pptx")
@@ -540,10 +616,35 @@ class TeachingService:
         environment = os.environ.copy()
         environment["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + environment.get("PYTHONPATH", "")
         environment.update(PYTHONUNBUFFERED="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-        returncode = await run_logged_process(
-            command, cwd=HERE, env=environment, stdout_path=directory / "pipeline.log",
-            diagnostics_path=diagnostics, timeout=30 * 60,
-        )
+        parser,offset = PipelineProgress(),0
+        def update_progress(final=False):
+            nonlocal offset
+            try:
+                with (directory/"pipeline.log").open("rb") as stream:
+                    stream.seek(offset)
+                    data = stream.read(128_000 if not final else -1)
+                    offset = stream.tell()
+                for event in parser.feed(data,final=final):
+                    self._job_update(job["id"],**event)
+            except Exception as error:
+                # Progress decoration cannot make an otherwise valid PPT fail.
+                log.warning("Preparation milestone update unavailable (%s)",type(error).__name__)
+
+        async def follow_progress():
+            while True:
+                update_progress()
+                await asyncio.sleep(1)
+
+        monitor = asyncio.create_task(follow_progress())
+        try:
+            returncode = await run_logged_process(
+                command, cwd=HERE, env=environment, stdout_path=directory / "pipeline.log",
+                diagnostics_path=diagnostics, timeout=30 * 60,
+            )
+        finally:
+            monitor.cancel()
+            await asyncio.gather(monitor,return_exceptions=True)
+            update_progress(final=True)
         if returncode != 0:
             raise ProcessExecutionError("pipeline_exit", "课件生成程序已启动但执行失败，已保留本次流水线日志；请重试，持续失败请联系维护者定位具体阶段")
         _, builder, _ = engine()

@@ -17,6 +17,16 @@ class Settings:
     trusted_origins: tuple[str, ...] = DEFAULT_ORIGINS
     storage_path: Path | None = None
     teaching_offline: bool = False
+    # Explicit Settings instances stay network/model-free unless opted in.
+    retrieval_enabled: bool = False
+    retrieval_model: str = "BAAI/bge-small-zh-v1.5"
+    retrieval_revision: str = "7999e1d3359715c523056ef9478215996d62a620"
+    retrieval_path: Path | None = None
+    retrieval_model_path: Path | None = None
+    retrieval_timeout_sec: float = 30.0
+    retrieval_max_distance: float = 0.38
+    retrieval_candidates: int = 20
+    retrieval_max_chunks: int = 5
 
     @property
     def storage_root(self) -> Path:
@@ -48,4 +58,14 @@ class Settings:
             if origins is not None else DEFAULT_ORIGINS,
             storage_path=paths.storage_root(),
             teaching_offline=os.getenv("MAT_TEACHING_OFFLINE", "false").lower() in ("true", "1"),
+            retrieval_enabled=os.getenv("MAT_RETRIEVAL_ENABLED", "true").lower() in ("true", "1")
+                and os.getenv("MAT_TEACHING_OFFLINE", "false").lower() not in ("true", "1"),
+            retrieval_model=os.getenv("MAT_EMBEDDING_MODEL", "BAAI/bge-small-zh-v1.5"),
+            retrieval_revision=os.getenv("MAT_EMBEDDING_REVISION", "7999e1d3359715c523056ef9478215996d62a620"),
+            retrieval_path=paths.runtime_path("MAT_VECTOR_PATH", paths.storage_root() / "vector_index"),
+            retrieval_model_path=paths.runtime_path("MAT_EMBEDDING_PATH", paths.storage_root() / "models" / "bge-small-zh-v1.5"),
+            retrieval_timeout_sec=max(1, min(60, float(os.getenv("MAT_RETRIEVAL_TIMEOUT", "30")))),
+            retrieval_max_distance=max(0, min(2, float(os.getenv("MAT_RETRIEVAL_MAX_DISTANCE", "0.38")))),
+            retrieval_candidates=max(1, min(100, int(os.getenv("MAT_RETRIEVAL_CANDIDATES", "20")))),
+            retrieval_max_chunks=max(1, min(10, int(os.getenv("MAT_RETRIEVAL_MAX_CHUNKS", "5")))),
         )

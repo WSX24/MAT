@@ -94,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app):
         database.initialize()
         teaching.startup()
+        teaching.retrieval.start()
         try:
             yield
         finally:

@@ -100,9 +100,9 @@ def builder_write(client, builder, operation, **fields):
     })
 
 
-def build_course(client):
+def build_course(client, message="我想学习高中物理必修二，计划两周，每周两课时，从基础开始学习圆周运动。"):
     builder = write(client, BUILDER, {
-        "message": "我想学习高中物理必修二，计划两周，每周两课时，从基础开始学习圆周运动。",
+        "message": message,
     }, expected_status=201).json()
     for _ in range(6):
         if builder["phase"] == "confirming_requirements":
@@ -530,7 +530,7 @@ def test_v1_upgrade_preserves_account_questionnaire_and_session(tmp_path):
             assert profile["subject_profiles"][0]["ability_ratings"] == {"calculation": 3}
             assert migrated.get(BASE + "/courses").json()["items"] == []
     with closing(sqlite3.connect(path)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert connection.execute("SELECT password_hash FROM users").fetchone()[0] == encoded_password
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     backups = [file for file in (tmp_path / "backups").glob("*") if file.is_file()]

@@ -3,6 +3,7 @@ from pathlib import Path
 import sqlite3
 from datetime import datetime, timezone
 from .teaching_schema import TEACHING_SCHEMA
+from .retrieval.schema import RETRIEVAL_SCHEMA
 
 
 SCHEMA = """
@@ -65,23 +66,24 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise RuntimeError("Unsupported account database version")
             # This service never opens or migrates the legacy classroom database.
             if version == 0 and connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchone():
                 raise RuntimeError("Refusing to initialize over an existing non-account database")
-            if version == 1:
+            if version in (1, 2):
                 backup_dir = self.path.parent / "backups"
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-                backup = sqlite3.connect(backup_dir / f"before-teaching-v2-{stamp}.sqlite")
+                prefix = "before-teaching-v2" if version == 1 else "before-retrieval-v3"
+                backup = sqlite3.connect(backup_dir / f"{prefix}-{stamp}.sqlite")
                 try:
                     connection.backup(backup)
                 finally:
                     backup.close()
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(SCHEMA)
-            connection.executescript("BEGIN IMMEDIATE;\n" + TEACHING_SCHEMA + "\nUPDATE meta SET value='2' WHERE key='schema_version';\nPRAGMA user_version=2;\nCOMMIT;")
+            connection.executescript("BEGIN IMMEDIATE;\n" + TEACHING_SCHEMA + "\n" + RETRIEVAL_SCHEMA + "\nUPDATE meta SET value='3' WHERE key='schema_version';\nPRAGMA user_version=3;\nCOMMIT;")
             connection.commit()

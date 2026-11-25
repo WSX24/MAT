@@ -6,11 +6,17 @@ import { actionLabels, errorText, formatClock, teaching } from '../api/teaching'
 import type { Recap, SessionCreated, UnitView } from '../api/teachingTypes'
 import LiveClassroom from '../features/classroom/LiveClassroom.vue'
 import ReplayClassroom from '../features/classroom/ReplayClassroom.vue'
+import PreparationProgress from '../features/preparation/PreparationProgress.vue'
 
 const route=useRoute()
 const unit=ref<UnitView|null>(null)
 const loading=ref(true)
 const busy=ref(false)
+const submittingPreparation=ref(false)
+const progressError=ref('')
+const lastCheckedAt=ref(0)
+let pollController:AbortController|null=null
+let pollFailures=0
 const error=ref('')
 const skipWarning=ref(false)
 const live=ref<SessionCreated|null>(null)
@@ -20,7 +26,16 @@ let disposed=false
 let timer:ReturnType<typeof setTimeout>|undefined
 let loadVersion=0
 const waiting=computed(()=>unit.value?.action==='view_preparation'||['queued','running'].includes(unit.value?.job?.status ?? ''))
-function stopPolling(){if(timer)clearTimeout(timer);timer=undefined}
+function clearPollTimer(){if(timer)clearTimeout(timer);timer=undefined}
+function stopPolling(){clearPollTimer();pollController?.abort();pollController=null}
+function schedulePoll(delay=1500){
+  clearPollTimer()
+  if(!disposed&&waiting.value&&document.visibilityState!=='hidden')timer=setTimeout(()=>{void refresh()},delay)
+}
+function visibilityChanged(){
+  if(document.visibilityState==='hidden')stopPolling()
+  else if(waiting.value)void refresh()
+}
 async function resolveUnitId():Promise<string>{
   if(typeof route.params.unitId==='string')return route.params.unitId
   const detail=await teaching.course(String(route.params.id))
@@ -29,40 +44,75 @@ async function resolveUnitId():Promise<string>{
   if(!selected)throw new Error('没有找到这个小节，请返回课程重新选择。')
   return selected.id
 }
-async function refresh(){
-  if(!unit.value||disposed)return
+async function refresh(forceFull=false){
+  if(!unit.value||disposed||pollController)return
   const version=loadVersion
   const id=unit.value.id
-  stopPolling()
+  clearPollTimer()
+  const controller=new AbortController()
+  pollController=controller
+  let retryDelay=0
   try{
-    const result=await teaching.unit(id)
-    if(disposed||version!==loadVersion)return
-    unit.value=result;error.value=''
-    if(waiting.value)timer=setTimeout(()=>{void refresh()},1500)
-  }catch(cause){if(!disposed&&version===loadVersion)error.value=errorText(cause)}
+    if(waiting.value&&!forceFull){
+      const result=await teaching.unitPpt(id,controller.signal)
+      if(disposed||version!==loadVersion||controller.signal.aborted)return
+      if(result.job&&['queued','running'].includes(result.job.status)){
+        unit.value={...unit.value!,job:result.job,preparation:result.preparation,action:'view_preparation'}
+      }else{
+        const detail=await teaching.unit(id,controller.signal)
+        if(disposed||version!==loadVersion||controller.signal.aborted)return
+        unit.value=detail
+      }
+    }else{
+      const result=await teaching.unit(id,controller.signal)
+      if(disposed||version!==loadVersion||controller.signal.aborted)return
+      unit.value=result
+    }
+    progressError.value='';error.value='';pollFailures=0;lastCheckedAt.value=Date.now()
+    if(waiting.value)retryDelay=1500
+  }catch(cause){
+    if(disposed||version!==loadVersion||controller.signal.aborted)return
+    if(waiting.value){
+      if(cause instanceof ApiError&&[401,403,404].includes(cause.status)){
+        progressError.value='';error.value=errorText(cause);unit.value=null
+      }else{
+        progressError.value=errorText(cause)
+        retryDelay=Math.min(10000,1500*2**pollFailures++)
+      }
+    }else error.value=errorText(cause)
+  }finally{
+    if(pollController===controller)pollController=null
+    if(!disposed&&version===loadVersion&&!controller.signal.aborted&&retryDelay)schedulePoll(retryDelay)
+  }
 }
 async function load(){
   const version=++loadVersion
-  stopPolling();loading.value=true;unit.value=null;error.value='';live.value=null;replaySession.value='';report.value=null;skipWarning.value=false
+  stopPolling();busy.value=false;submittingPreparation.value=false;progressError.value='';lastCheckedAt.value=0;pollFailures=0;loading.value=true;unit.value=null;error.value='';live.value=null;replaySession.value='';report.value=null;skipWarning.value=false
   try{
     const id=await resolveUnitId()
     const result=await teaching.unit(id)
     if(disposed||version!==loadVersion)return
     unit.value=result
-    if(waiting.value)timer=setTimeout(()=>{void refresh()},1500)
+    lastCheckedAt.value=Date.now();schedulePoll()
   }catch(cause){if(!disposed&&version===loadVersion)error.value=errorText(cause)}finally{if(version===loadVersion)loading.value=false}
 }
 async function generate(confirm=false){
   if(!unit.value||busy.value)return
-  busy.value=true;error.value='';skipWarning.value=false
+  const version=loadVersion
+  const id=unit.value.id
+  const scriptOnly=unit.value.action==='retry_script'
+  busy.value=true;submittingPreparation.value=true;error.value='';skipWarning.value=false
   try{
-    const job=unit.value.action==='retry_script' ? await teaching.retryScript(unit.value.id) : await teaching.generatePpt(unit.value.id,confirm)
-    unit.value={...unit.value,action:'view_preparation',job}
-    await refresh()
+    const job=scriptOnly ? await teaching.retryScript(id) : await teaching.generatePpt(id,confirm)
+    if(disposed||version!==loadVersion)return
+    unit.value={...unit.value!,action:'view_preparation',job}
+    submittingPreparation.value=false
+    await refresh(!['queued','running'].includes(job.status))
   }catch(cause){
+    if(disposed||version!==loadVersion)return
     if(cause instanceof ApiError&&cause.code==='out_of_order')skipWarning.value=true
     else error.value=errorText(cause)
-  }finally{busy.value=false}
+  }finally{if(version===loadVersion){busy.value=false;submittingPreparation.value=false}}
 }
 async function start(){
   if(!unit.value||busy.value)return
@@ -76,9 +126,9 @@ async function showReplay(){
 }
 async function ended(recap:Recap){live.value=null;report.value=recap;await refresh()}
 async function left(){live.value=null;await refresh()}
-onMounted(load)
+onMounted(()=>{document.addEventListener('visibilitychange',visibilityChanged);void load()})
 watch(()=>route.fullPath,()=>{void load()})
-onBeforeUnmount(()=>{disposed=true;loadVersion++;stopPolling()})
+onBeforeUnmount(()=>{disposed=true;loadVersion++;stopPolling();document.removeEventListener('visibilitychange',visibilityChanged)})
 </script>
 
 <template>
@@ -91,11 +141,11 @@ onBeforeUnmount(()=>{disposed=true;loadVersion++;stopPolling()})
       <LiveClassroom v-if="live" :key="live.session_id" :unit="unit" :session="live" @done="ended" @left="left" />
       <template v-else>
         <section v-if="!replaySession" class="lesson-content teaching-panel" aria-label="小节准备与学习"><span class="lesson-content-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5.5c3.2-.9 5.9-.2 8 1.5 2.1-1.7 4.8-2.4 8-1.5v13c-3.2-.9-5.9-.2-8 1.5-2.1-1.7-4.8-2.4-8-1.5v-13Z"/><path d="M12 7v13M7 9l2 .4M15 9l2-.4M7 12l2 .4M15 12l2-.4"/></svg></span><span class="lesson-content-label">本节课堂</span>
-          <template v-if="unit.action==='generate_ppt'||unit.action==='retry_ppt'||unit.action==='retry_script'"><h2>{{unit.action==='retry_script'?'PPT 已保留，授课脚本待重试':'准备本节课件'}}</h2><p>使用本节固定教学设计，并读取此刻已保存的相关画像与学习记录。课件和脚本准备完成后，再点击开始上课。</p><button class="teaching-button teaching-button--primary" :disabled="busy" @click="generate()">{{busy?'正在提交…':actionLabels[unit.action]}}</button></template>
-          <template v-else-if="waiting"><h2>正在准备课件与授课脚本</h2><div class="teaching-progress" role="status"><p>{{unit.job?.stage_label || unit.job?.stage || '处理中'}} · {{Math.round(unit.job?.percent ?? 0)}}%</p><progress :value="unit.job?.percent ?? 0" max="100"/></div><p class="teaching-muted">生成任务已保存，稍后返回可继续查看。完成后不会自动开始上课。</p></template>
+          <template v-if="!submittingPreparation&&(unit.action==='generate_ppt'||unit.action==='retry_ppt'||unit.action==='retry_script')"><h2>{{unit.action==='retry_script'?'PPT 已保留，授课脚本待重试':'准备本节课件'}}</h2><p>使用本节固定教学设计，并读取此刻已保存的相关画像与学习记录。课件和脚本准备完成后，再点击开始上课。</p><button class="teaching-button teaching-button--primary" :disabled="busy" @click="generate()">{{busy?'正在提交…':actionLabels[unit.action]}}</button></template>
+          <template v-else-if="waiting||submittingPreparation"><PreparationProgress :job="submittingPreparation?null:unit.job" :submitting="submittingPreparation" :poll-error="progressError" :last-checked-at="lastCheckedAt"/></template>
           <template v-else-if="unit.action==='start'||unit.action==='continue'"><h2>课件与授课脚本已准备</h2><p v-if="unit.degraded" class="teaching-muted">本次包含规则降级内容，请结合实际材料核对。</p><button class="teaching-button teaching-button--primary" :disabled="busy" @click="start">{{busy?'正在进入…':actionLabels[unit.action]}}</button></template>
           <template v-else-if="unit.action==='replay'"><h2>本节课堂已完成</h2><button class="teaching-button teaching-button--primary" @click="showReplay">回放这节课</button></template>
-          <p v-if="unit.job?.error" class="teaching-error">{{unit.job.error}}</p>
+          <p v-if="unit.job?.error&&!submittingPreparation" class="teaching-error">{{unit.job.error}}</p>
           <div v-if="unit.ppt_url || unit.script_url" class="unit-files"><a v-if="unit.ppt_url" :href="unit.ppt_url" target="_blank" rel="noopener">查看 PPT 文件</a><a v-if="unit.script_url" :href="unit.script_url" target="_blank" rel="noopener">查看授课脚本</a></div>
         </section>
         <section v-if="skipWarning" class="teaching-panel skip-warning" role="alertdialog" aria-labelledby="skip-title"><h2 id="skip-title">前面的内容还未完成</h2><p>跳过前置内容可能影响理解。仍要生成本节课件吗？生成时仍会读取你当前保存的学习资料。</p><div><button class="teaching-button" @click="skipWarning=false">取消</button><button class="teaching-button teaching-button--primary" :disabled="busy" @click="generate(true)">仍然生成</button></div></section>

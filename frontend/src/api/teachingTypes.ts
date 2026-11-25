@@ -32,6 +32,8 @@ export interface CourseOutline { course_title?: string; subject?: string; stage?
 export interface Job {
   id: string; status: string; stage: string; stage_label?: string; percent: number; error?: string
   log_tail?: string[]; log?: string[]; degraded?: boolean
+  ppt_status?: string; script_status?: string
+  updates?: Array<{seq:number;at:string;stage:string;percent:number;message:string}>
 }
 export interface BuilderSession {
   id: string; title?: string; phase: string; revision: number; messages: BuilderMessage[]
