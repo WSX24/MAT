@@ -20,6 +20,8 @@ import backend.modules.teaching_flow.classroom.generation as generation
 from . import deps, ws
 from .errors import install_error_handlers
 from .routes import (
+    analysis,
+    assignments,
     builder,
     courses,
     dev,
@@ -27,6 +29,9 @@ from .routes import (
     health,
     model_providers,
     profiles,
+    qa,
+    questions,
+    reports,
     sessions,
     static,
     units,
@@ -110,6 +115,11 @@ def create_app() -> FastAPI:
     api.include_router(generations.router)
     api.include_router(builder.router)           # 交互式课程生成 + 渐进式单课 PPT
     api.include_router(model_providers.router)  # 服务商中枢（明文 key 不出 HTTP）
+    api.include_router(questions.router)         # 题库（助教：只读 + 标可疑）
+    api.include_router(assignments.router)       # 作业 / 作答 / 判分
+    api.include_router(analysis.router)          # 错题本 / 薄弱点 / 概念图 / 溯源
+    api.include_router(qa.router)                # 答疑（直接答疑 + Agent 溯源）
+    api.include_router(reports.router)           # 学情报告（课程内相对周）
     api.include_router(dev.router)              # 默认 404，见 routes/dev.py
     api.add_api_websocket_route("/ws/classroom/{session_id}", ws.classroom_ws)
     api.include_router(static.router)           # 必须最后

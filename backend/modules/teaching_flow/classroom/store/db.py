@@ -23,7 +23,14 @@ from pathlib import Path
 #: 2 = 出片任务表 generations（见 schema.sql）
 #: 3 = 模型服务商中枢两张表 model_providers / app_settings（见 schema.sql 末尾）
 #: 4 = 交互式课程生成会话 course_builder_sessions 与渐进式单课 PPT 生成任务 unit_ppt_jobs
-SCHEMA_VERSION = 4
+#: 5 = 助教 Agent / 学情层：题库 / 概念图 / 作业 / 作答 / 错题 / 薄弱点 / 学情 / 答疑 / 经验库 / 轨迹
+#:     （13 张表已入 schema.sql）+ profiles 的 grade / ability 两列（单人自学：无 class_name）
+#: 6 = 知识库 v1：知识点补「定义 / 学科族 / 节点类型 / 课标层级 / 出处 / 掌握标准」，
+#:     关系补「强弱 / 出处」。见 docs/知识库设计-v1.md §2.1。
+#:     口径同 v5：新列只写在 migrate() 的增量分支里，schema.sql 的建表语句保持不动
+#:     （schema.sql 跑在 migrate() 之前；若建表语句里也有这些列，重复 ALTER 会报
+#:     duplicate column —— 幂等是这条迁移的唯一要求）。
+SCHEMA_VERSION = 6
 
 HERE = Path(__file__).resolve().parent
 #: TeachingFlow/classroom/store → TeachingFlow/classroom
@@ -99,7 +106,42 @@ def migrate(conn: sqlite3.Connection) -> int:
     # 版本 2（出片任务表）与版本 3（模型服务商中枢的表）**都没有增量语句**：
     # 它们全是整张新表，而上面那句 executescript 已经把 schema.sql 全文跑过了
     # （全 IF NOT EXISTS），老库到这一行时表已经在了。
-    # 增量区留给"改既有表"那种必须 ALTER 的情况 —— 那种才需要在版本分支里写。
+    # 增量区留给“改既有表”那种必须 ALTER 的情况 —— 那种才需要在版本分支里写。
+    if current < 5:
+        # 助教 Agent 需要「年级 / 水平」两个可空列。全新库的 profiles 由 schema.sql
+        # 建出来，本来就没有这两列，所以不能裸 ALTER（重复执行会报 duplicate column）。
+        _add_column_if_missing(conn, "profiles", "grade", "TEXT")
+        _add_column_if_missing(conn, "profiles", "ability", "TEXT")
+
+    if current < 6:
+        # 知识库 v1。全部可空：老库里的知识点不会被扩容逼出默认值，统计口径也就
+        # 不用区分「0 条」和「没填」—— 两者在覆盖率里都是「没有」。
+        for col, decl in (
+            ("definition", "TEXT"),          # 定义原文（教材原句，可核对）
+            ("subject_family", "TEXT"),      # science | language | humanities
+            ("node_type", "TEXT"),           # concept | skill | experiment | exercise
+            ("importance_level", "TEXT"),    # 课标三级：掌握 | 理解 | 了解
+            ("source_ref", "TEXT"),          # 教材册次+页码 / 课标条目号
+            ("mastery_criteria", "TEXT"),    # 掌握标准，JSON 数组（只做展示，不参与主查询）
+        ):
+            _add_column_if_missing(conn, "kp_nodes", col, decl)
+
+        for col, decl in (
+            ("strength", "TEXT"),            # hard | soft
+            ("source_ref", "TEXT"),
+        ):
+            _add_column_if_missing(conn, "kp_edges", col, decl)
+
+        # 索引建在 ALTER 之后：schema.sql 跑得更早，那时列还不存在。
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_kp_nodes_family "
+            "ON kp_nodes(subject_family, node_type)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_kp_edges_strength "
+            "ON kp_edges(kind, strength)"
+        )
+
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -107,6 +149,23 @@ def migrate(conn: sqlite3.Connection) -> int:
     )
     conn.commit()
     return SCHEMA_VERSION
+
+
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str,
+                           decl: str) -> None:
+    """给既有表加一列；已经有了就跳过（幂等）。
+
+    sqlite 没有 ADD COLUMN IF NOT EXISTS，只能先查 pragma。表不存在时也静默返回：
+    迁移脚本不该因为一张表没建而把启动流程打断 —— 那是 schema.sql 的错，
+    应该在下一次 executescript 里暴露，而不是在这里抛一个看不出根因的 OperationalError。
+    """
+    try:
+        cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    except sqlite3.Error:
+        return
+    if not cols or column in cols:
+        return
+    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
 
 def init_db(path: str | Path | None = None) -> sqlite3.Connection:

@@ -511,3 +511,53 @@ def dev_enabled() -> bool:
 
 def dist_root() -> Path:
     return DIST_ROOT
+
+
+# ===========================================================================
+# 答疑 / Agent 用的模型实例（学情层迁移时从旧 deps 补回）
+# ===========================================================================
+
+_chat_llm = None
+#: 创建 `_chat_llm` 时的事件循环。AsyncOpenAI 的底层 httpx 连接绑在创建/首次使用的
+#: 循环上，换一个循环再复用就会抛 `Event loop is closed` —— 表现为"模型明明配好了却降级"。
+_chat_llm_loop = None
+
+
+def llm_for_chat():
+    """答疑与 Agent 规划用的 LLM 实例（进程内复用）。
+
+    返回 `None` 是**正常情况**：没配 key / 配置坏了。调用方（`qa.ask`）会把
+    None 当"模型不可用"处理并降级，不会 500 —— 这是"没有 key 也照常起服务"
+    那条产品口径的落点。
+
+    与课堂主线的 `LLM` 不共享实例：主线那个带降级状态机（degraded / 探测窗口），
+    课外答疑不该被课堂的探测状态影响，反之亦然。
+    """
+    global _chat_llm, _chat_llm_loop
+    import asyncio
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if _chat_llm is not None and _chat_llm_loop is loop:
+        return _chat_llm
+    settings = get_settings()
+    if settings is None:
+        return None
+    try:
+        from backend.modules.teaching_flow.classroom.llm import LLM
+
+        _chat_llm = LLM(settings)
+        _chat_llm_loop = loop
+        return _chat_llm
+    except Exception as e:                       # 服务商配置写坏了
+        log.error("答疑模型不可用（降级）：%s: %s", type(e).__name__, e)
+        return None
+
+
+def reset_chat_llm() -> None:
+    """换配置后丢掉旧实例（测试用；生产只在 /model-providers 切换时调）。"""
+    global _chat_llm, _chat_llm_loop
+    _chat_llm = None
+    _chat_llm_loop = None

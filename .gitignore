@@ -35,3 +35,17 @@ Thumbs.db
 
 # Keep backend/modules templates/assets and backend/tests/fixtures tracked.
 # Do not globally ignore templates/, state/, JSON files or PPTX test fixtures.
+
+# 旧布局遗留（代码已在 backend/modules/ 下，这里是运行时产物与旧数据库，勿提交）
+/TeachingFlow/
+/PPT-Agent/
+
+# 知识库数据本体：体积大 + 第三方许可，不进仓库（用 docs/data-manifest.md 复现）
+data/
+# 生成物：可重跑，不入库
+reports/
+# 会议转写：含真实姓名与当面批评原文，不入库
+*会面*
+# 旧布局遗留（代码已在 backend/modules/ 下；这里是运行时产物与旧数据库，勿提交）
+/TeachingFlow/
+/PPT-Agent/
