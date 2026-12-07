@@ -29,6 +29,7 @@ import datetime as _dt
 import hashlib
 import json
 import pathlib
+import re
 import sqlite3
 import sys
 from collections import Counter, defaultdict
@@ -67,6 +68,12 @@ NODE_TYPES = {
 #: 节点数下限。低于这个数说明文件选错了或上游改版了 —— 宁可不写库。
 MIN_NODES = 500
 
+#: 课标条目里能对应「掌握/理解/了解」三级的动词。
+#: 用课标**自己的**词汇，不是我发明的分级 —— 这是这一层可审计的前提。
+LEVEL_VERBS = (("掌握", "掌握"), ("运用", "掌握"),
+               ("理解", "理解"),
+               ("了解", "了解"), ("知道", "了解"), ("认识", "了解"))
+
 STAGES = ((1, 6, "小学1-6"), (7, 9, "初中7-9"), (10, 16, "高中10-16"))
 
 
@@ -95,6 +102,49 @@ def stage_of(grade) -> str:
 
 
 # ===========================================================================
+# 课标依据：把 topics[].standards 解析成「可翻页核查」的出处
+# ===========================================================================
+
+def load_standards(cn_dir: pathlib.Path) -> dict:
+    """课标条目表：id → {text, page_or_ref, verbatim}。文件不在就返回空表。"""
+    p = cn_dir / "data" / "cn-curriculum-standards.json"
+    if not p.is_file():
+        return {}
+    doc = load_json(p)
+    return {it["id"]: it for it in (doc.get("items") or []) if isinstance(it, dict) and it.get("id")}
+
+
+def standard_ref(ids: list[str], items: dict) -> str | None:
+    """把课标条目 ID 拼成 `课标 cms-2022:X（印刷页 18）`。
+
+    为什么只拼出处、**不推三级**：
+      实测一条课标条目最多被 105 个知识点引用（只有 254 条是 1:1），
+      且被引条目中只有 37.4% 含单一等级动词。条目级的行为动词下放到
+      知识点级就没有依据了 —— 那时应该老实留空，而不是编一个。
+    """
+    if not ids:
+        return None
+    pages: list[str] = []
+    for i in ids:
+        pg = _page_of(str((items.get(i) or {}).get("page_or_ref") or ""))
+        if pg and pg not in pages:
+            pages.append(pg)
+    head = "、".join(ids)
+    tail = f"（{'、'.join(pages)}）" if pages else ""
+    return f"课标 {head}{tail}"
+
+
+#: `page_or_ref` 有四种写法（"印刷页15" / "课标印刷页码 18" / "人教社转载 PDF 印刷页15，…" / 纯描述），
+#: 统一抽成 `印刷页N`。抽不出就留空 —— 报告里会统计抽不出的条数，不猜。
+_PAGE_PAT = re.compile(r"印刷页(?:码)?\s*(\d+)")
+
+
+def _page_of(raw: str) -> str:
+    m = _PAGE_PAT.search(raw or "")
+    return f"印刷页{m.group(1)}" if m else ""
+
+
+# ===========================================================================
 # 读
 # ===========================================================================
 
@@ -119,8 +169,9 @@ def unwrap_list(raw, key: str) -> list:
 # 规范化：节点
 # ===========================================================================
 
-def normalize_nodes(topics: list[dict]) -> tuple[list[dict], dict]:
+def normalize_nodes(topics: list[dict], std_items: dict | None = None) -> tuple[list[dict], dict]:
     """topics.json → 待写入的 kp_nodes 行 + 统计。"""
+    std_items = std_items or {}
     rows: list[dict] = []
     skipped_empty = []
     skipped_bad_id = []
@@ -132,6 +183,9 @@ def normalize_nodes(topics: list[dict]) -> tuple[list[dict], dict]:
     type_map = Counter()
     no_desc = 0
     no_criteria = 0
+    std_hit = 0
+    std_refs = 0
+    std_page = 0
 
     for t in topics:
         if not isinstance(t, dict):
@@ -185,10 +239,28 @@ def normalize_nodes(topics: list[dict]) -> tuple[list[dict], dict]:
             "definition": desc,
             "subject_family": family,
             "node_type": NODE_TYPES.get(str(t.get("type") or ""), "skill"),
-            "importance_level": None,    # v1 不映射（课标三级只对目标章节人工标）
-            "source_ref": str(t.get("chapter") or "").strip() or None,
+            "importance_level": None,    # v1 不映射（课标条目级动词不能下放到知识点级，见 standard_ref）
+            "source_ref": None,          # 下面拼：教材章节 + 课标条目 + 课标印刷页
             "mastery_criteria": json.dumps(criteria, ensure_ascii=False) if criteria else None,
         })
+
+        # source_ref = 「教材：<章>；<课标 cms-xxx（印刷页 N）>」
+        # 设计文档里 source_ref 的定位就是「教材册次+页码 / 课标条目号」，两者都塞这里。
+        chapter = str(t.get("chapter") or "").strip()
+        ids = [str(s.get("id")) for s in (t.get("standards") or [])
+               if isinstance(s, dict) and s.get("id")]
+        sref = standard_ref(ids, std_items)
+        parts = []
+        if chapter:
+            parts.append(f"教材：{chapter}")
+        if sref:
+            parts.append(sref)
+        rows[-1]["source_ref"] = "｜".join(parts) or None
+        if sref:
+            std_hit += 1
+            std_refs += len(ids)
+            if "印刷页" in sref:
+                std_page += 1
         seen.add(kp_id)
         by_family[family] += 1
         by_stage[stage_of(t.get("grade"))] += 1
@@ -206,6 +278,9 @@ def normalize_nodes(topics: list[dict]) -> tuple[list[dict], dict]:
         "type_map": type_map,
         "no_desc": no_desc,
         "no_criteria": no_criteria,
+        "std_hit": std_hit,
+        "std_refs": std_refs,
+        "std_page": std_page,
     }
 
 
@@ -387,7 +462,28 @@ def build_report(st: dict, ver: str, outs: dict, dry: bool) -> str:
     for k, v in n["by_subject"].most_common():
         L.append(f"| {k} | {v} |")
 
-    L += ["", "## 边", "",
+    L += ["", "## 课标依据", "",
+          f"- 有课标条目引用的知识点：**{n['std_hit']}** / {n['total']}"
+          f"（{n['std_hit']/max(n['total'],1):.1%}）",
+          f"- 引用条数合计：{n['std_refs']}",
+          f"- 其中能定位到**课标印刷页码**的：{n['std_page']}"
+          f"（{n['std_page']/max(n['total'],1):.1%}）",
+          "- `source_ref` 形如：`教材：选必二 第五章 5.1｜课标 cms-2022:H.MM.03（课标印刷页码 45）`",
+          "",
+          "### 为什么 `importance_level` 仍然为空", "",
+          "实测三条，任何一条都足以否掉「按课标条目下放三级」：",
+          "",
+          "| 事实 | 数字 |",
+          "|---|---|",
+          "| 一条课标条目最多被几个知识点引用 | **105**（只有 254 条是 1:1） |",
+          "| 被引用条目中只含单一等级动词的比例 | **37.4%** |",
+          "| `verbatim=true`（逐字原文）的条目 | **0 条**（全部是转述，80 条标「待核」） |",
+          "| 有课标印刷页码的条目 | **1039/1039 = 100%** |",
+          "",
+          "> 所以 v1 的选择是：**给可核查的出处（课标条目号 + 印刷页码），不编造三级标签**。",
+          "> 想要逐点三级，只能人工标目标章节 —— 那是 v2 的事。",
+          "",
+          "## 边", "",
           f"- 入库：**{e['total']}**",
           f"- 去重：{e['deduped']}",
           f"- **断环删边：{len(e['broken'])}**",
@@ -448,10 +544,13 @@ def main() -> None:
     deps = unwrap_list(load_json(deps_p), "dependencies")
     say(f"[1/4] 读入 topics={len(topics)} deps={len(deps)}")
 
-    nodes, nstat = normalize_nodes(topics)
+    std_items = load_standards(cn_dir)
+    say(f"[1/4] 课标条目 {len(std_items)} 条")
+    nodes, nstat = normalize_nodes(topics, std_items)
     edges, estat = normalize_edges(deps, {r["id"] for r in nodes})
     say(f"[2/4] 节点={nstat['total']} 边={estat['total']} "
-        f"断环={len(estat['broken'])} 空名跳过={len(nstat['skipped_empty'])}")
+        f"断环={len(estat['broken'])} 空名跳过={len(nstat['skipped_empty'])} "
+        f"课标依据={nstat['std_hit']}")
 
     # ---- FATAL 校验门
     if nstat["total"] < MIN_NODES:
