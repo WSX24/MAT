@@ -89,6 +89,16 @@ def fix_book(prefix: str, book: str) -> str:
     """按 BOOK_FIX 归一化册次名；没有规则的返回原样。"""
     return BOOK_FIX.get((prefix, book), book)
 
+#: 课堂提问：题干含这些词 = 依赖外部候选项或图片，口头问不成立。
+#: 实测（v2026.11.27）：「4 和 2 比哪个大」自带候选，可直接问；
+#: 而「下面哪一个是长方体？」要图、「哪一句说的是线段？」要选项 —— 那些不算。
+NEEDS_OPTIONS = re.compile(
+    r"下列|下面哪|哪一句|哪一幅|哪一张|图中|如图|下图|上图|哪一个图|哪个图"
+)
+
+#: 答案超过这个字数就不适合课堂口头问（学生一句说不完，老师也没法确认）。
+MAX_ANSWER_CHARS = 30
+
 #: 课标条目里能对应「掌握/理解/了解」三级的动词。
 #: 用课标**自己的**词汇，不是我发明的分级 —— 这是这一层可审计的前提。
 LEVEL_VERBS = (("掌握", "掌握"), ("运用", "掌握"),
@@ -433,6 +443,9 @@ def normalize_nodes(topics: list[dict], std_items: dict | None = None) -> tuple[
     std_refs = 0
     std_page = 0
     book_fixed = 0
+    cq_usable = 0
+    cq_unusable = 0
+    cq_needs_opt = 0
 
     for t in topics:
         if not isinstance(t, dict):
@@ -468,6 +481,26 @@ def normalize_nodes(topics: list[dict], std_items: dict | None = None) -> tuple[
         if not criteria:
             no_criteria += 1
 
+        # 课堂提问：一问一答 + 两个标记。
+        # usable=False 的仍然入库（当参考素材看），只是课堂侧不该拿去口头问。
+        cq = t.get("diagnostic_question")
+        check_question = None
+        if isinstance(cq, dict) and str(cq.get("question") or "").strip():
+            qtxt = str(cq["question"]).strip()
+            atxt = str(cq.get("answer") or "").strip()
+            needs_options = bool(NEEDS_OPTIONS.search(qtxt))
+            usable = bool(atxt) and len(atxt) <= MAX_ANSWER_CHARS and not needs_options
+            check_question = json.dumps(
+                {"q": qtxt, "a": atxt, "usable": usable, "needs_options": needs_options},
+                ensure_ascii=False,
+            )
+            if usable:
+                cq_usable += 1
+            else:
+                cq_unusable += 1
+            if needs_options:
+                cq_needs_opt += 1
+
         order = 0
         try:
             order = int(t.get("grade") or 0) * 1000 + len(rows) % 1000
@@ -489,6 +522,7 @@ def normalize_nodes(topics: list[dict], std_items: dict | None = None) -> tuple[
             "importance_level": None,    # v1 不映射（课标条目级动词不能下放到知识点级，见 standard_ref）
             "source_ref": None,          # 下面拼：教材章节 + 课标条目 + 课标印刷页
             "mastery_criteria": json.dumps(criteria, ensure_ascii=False) if criteria else None,
+            "check_question": check_question,
         })
 
         # source_ref = 「教材：<章>；<课标 cms-xxx（印刷页 N）>」
@@ -536,6 +570,9 @@ def normalize_nodes(topics: list[dict], std_items: dict | None = None) -> tuple[
         "std_refs": std_refs,
         "std_page": std_page,
         "book_fixed": book_fixed,
+        "cq_usable": cq_usable,
+        "cq_unusable": cq_unusable,
+        "cq_needs_opt": cq_needs_opt,
     }
 
 
@@ -657,7 +694,7 @@ def write(conn: sqlite3.Connection, nodes: list[dict], edges: list[dict], versio
     """单事务：只清自己那一份（id LIKE 'cn:%'），写入，落版本号。"""
     cols = ("id", "course_id", "unit_id", "name", "aliases", "kind", "difficulty",
             "order_index", "definition", "subject_family", "node_type",
-            "importance_level", "source_ref", "mastery_criteria")
+            "importance_level", "source_ref", "mastery_criteria", "check_question")
     sql_n = (f"INSERT INTO kp_nodes({','.join(cols)}) "
              f"VALUES({','.join('?' * len(cols))})")
     sql_e = ("INSERT OR REPLACE INTO kp_edges(src_kp, dst_kp, kind, strength, source_ref) "
@@ -674,7 +711,9 @@ def write(conn: sqlite3.Connection, nodes: list[dict], edges: list[dict], versio
         )
         conn.execute(
             "DELETE FROM kp_nodes WHERE id LIKE ? OR id LIKE ? OR id LIKE ?", pref)
-        conn.executemany(sql_n, [tuple(r[c] for c in cols) for r in nodes])
+        # r.get 而不是 r[c]：三个来源的节点字典键不完全一样（k12/cur 没有 check_question），
+        # 缺的列写 NULL 就行 —— 加一列不该逼着所有来源同时改。
+        conn.executemany(sql_n, [tuple(r.get(c) for c in cols) for r in nodes])
         conn.executemany(sql_e, [(e["src_kp"], e["dst_kp"], e["kind"],
                                   e["strength"], e["source_ref"]) for e in edges])
         conn.execute(
@@ -745,7 +784,22 @@ def build_report(st: dict, ver: str, outs: dict, dry: bool) -> str:
               "- 前缀 `cur:`，与底座 `cn:` 一起入库、一起重建；文件本身在 git 里，可 diff、可审计。",
               ""]
 
-    L += ["", "## 课标依据", "",
+    L += ["", "## 课堂提问（check_question）", "",
+          "> 只作**课堂口头提问的参考素材**：不进 `questions` 表，不进作业选题池，不参与判分。",
+          "",
+          f"- 可直接口头问（`usable=true`）：**{n.get('cq_usable', 0)}**",
+          f"- 不可口头问（`usable=false`）：{n.get('cq_unusable', 0)}",
+          f"  - 其中依赖外部候选项/图（`needs_options=true`）：{n.get('cq_needs_opt', 0)}",
+          "",
+          "判定规则（写死在 `build_kb.py` 的 `NEEDS_OPTIONS` / `MAX_ANSWER_CHARS`）：",
+          "",
+          "| 条件 | 结果 | 理由 |",
+          "|---|---|---|",
+          "| 题干含「下列/下面哪/哪一句/图中/如图…」 | `needs_options=true` → 不可口头问 | 要选项或图片才成立 |",
+          "| 答案 > 30 字 | `usable=false` | 学生一句说不完 |",
+          "| 其余 | `usable=true` | 「4 和 2 比哪个大」这类自带候选，可直接问 |",
+          "",
+          "## 课标依据", "",
           f"- 有课标条目引用的知识点：**{n['std_hit']}** / {n['total']}"
           f"（{n['std_hit']/max(n['total'],1):.1%}）",
           f"- 引用条数合计：{n['std_refs']}",

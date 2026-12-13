@@ -30,7 +30,9 @@ from pathlib import Path
 #:     口径同 v5：新列只写在 migrate() 的增量分支里，schema.sql 的建表语句保持不动
 #:     （schema.sql 跑在 migrate() 之前；若建表语句里也有这些列，重复 ALTER 会报
 #:     duplicate column —— 幂等是这条迁移的唯一要求）。
-SCHEMA_VERSION = 6
+#: 7 = 知识点自带一道「课堂提问」（`kp_nodes.check_question`，JSON）。
+#:     用途只是**课堂口头提问的参考素材**，不进 `questions` 表、不参与判分。
+SCHEMA_VERSION = 7
 
 HERE = Path(__file__).resolve().parent
 #: TeachingFlow/classroom/store → TeachingFlow/classroom
@@ -141,6 +143,12 @@ def migrate(conn: sqlite3.Connection) -> int:
             "CREATE INDEX IF NOT EXISTS idx_kp_edges_strength "
             "ON kp_edges(kind, strength)"
         )
+
+    if current < 7:
+        # 知识点自带的一道「课堂提问」。只给课堂生成当参考素材：
+        # 它不是作业题（太短、无区分度、多数是术语回忆），
+        # 所以**不写进 questions 表**，也就不进作业选题池、不进判分链路。
+        _add_column_if_missing(conn, "kp_nodes", "check_question", "TEXT")
 
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
