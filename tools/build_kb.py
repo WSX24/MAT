@@ -68,6 +68,27 @@ NODE_TYPES = {
 #: 节点数下限。低于这个数说明文件选错了或上游改版了 —— 宁可不写库。
 MIN_NODES = 500
 
+#: 册次归一化：(学科前缀, 上游写法) → 标准册次。
+#:
+#: 每条都能用**章号交叉验证**，不是猜：
+#:   · 数学「高一」的内部章号只有 一–五 → 人教A版必修第一册正是 1–5 章；
+#:   · 数学「高二」的内部章号只有 六–十 → 必修第二册正是 6–10 章
+#:     （这些内容实际在高一学年学，标「高二」是错的）；
+#:   · 「九年级上册/下册」与「九上/九下」是同一本书的两种写法（前者仅 2 条，
+#:     且都是「综合与实践」跨章内容），初中段统一用短名。
+#: 归一化后数学册数从 25 → 23，与 12 小学 + 6 初中 + 2 必修 + 3 选必 吻合。
+BOOK_FIX = {
+    ("cnm", "高一"): "必修第一册",
+    ("cnm", "高二"): "必修第二册",
+    ("cnm", "九年级上册"): "九上",
+    ("cnm", "九年级下册"): "九下",
+}
+
+
+def fix_book(prefix: str, book: str) -> str:
+    """按 BOOK_FIX 归一化册次名；没有规则的返回原样。"""
+    return BOOK_FIX.get((prefix, book), book)
+
 #: 课标条目里能对应「掌握/理解/了解」三级的动词。
 #: 用课标**自己的**词汇，不是我发明的分级 —— 这是这一层可审计的前提。
 LEVEL_VERBS = (("掌握", "掌握"), ("运用", "掌握"),
@@ -166,6 +187,103 @@ def unwrap_list(raw, key: str) -> list:
 
 
 # ===========================================================================
+# 人工补充源 kb_curation/*.json
+#
+# 为什么要有它：build_kb 每次**全量重写** `cn:` 前缀的行。手工补的知识点如果没有
+# 单独的家，下一次重建就被冲掉了。所以人工内容放独立目录、独立前缀 `cur:`，
+# 由构建脚本合并进来 —— 既能重建，又能 git diff，还能审计是谁补的。
+#
+# 格式（每个 .json 一个学科/一本册）：
+#   {
+#     "source": "人教版《道德与法治》九年级下册（教材目录）",
+#     "subject_family": "humanities",
+#     "node_type": "concept",
+#     "nodes": [{"id": "df9b_u1", "name": "我们共同的世界",
+#                "definition": "…", "source_ref": "教材：九下 第一单元",
+#                "importance_level": "了解", "mastery_criteria": ["…"]}],
+#     "edges": [{"src": "df9b_u1", "dst": "cn:cnd_xxx",
+#                "kind": "prerequisite", "strength": "hard"}]
+#   }
+# ===========================================================================
+
+CUR_PREFIX = "cur:"
+
+
+def load_curation(dir_path: pathlib.Path, known_ids: set[str]) -> tuple[list[dict], list[dict], dict]:
+    """读 kb_curation/*.json，返回 (节点行, 边行, 统计)。
+
+    id 一律加 `cur:` 前缀，避免与 `cn:` 撞。边两端必须能在「cn: ∪ cur:」里找到，
+    找不到就丢弃并计数 —— 一条指向不存在节点的边会让溯源静默断掉。
+    """
+    files = sorted((dir_path or pathlib.Path("kb_curation")).glob("*.json"))
+    nodes: list[dict] = []
+    raw_edges: list[dict] = []
+    stat = {"files": [], "nodes": 0, "edges": 0, "bad_endpoint": 0, "dup": 0}
+    seen = set(known_ids)
+
+    for f in files:
+        try:
+            doc = json.loads(f.read_text(encoding="utf-8-sig"))
+        except ValueError as e:
+            say(f"  [warn] {f.name} 解析失败，跳过（{e}）")
+            continue
+        stat["files"].append(f.name)
+        family = str(doc.get("subject_family") or "humanities")
+        ntype = str(doc.get("node_type") or "concept")
+        for i, n in enumerate(doc.get("nodes") or []):
+            if not isinstance(n, dict):
+                continue
+            name = str(n.get("name") or "").strip()
+            if not name:
+                continue
+            nid = CUR_PREFIX + str(n.get("id") or f"{f.stem}_{i}").strip()
+            if nid in seen:
+                stat["dup"] += 1
+                continue
+            seen.add(nid)
+            crit = n.get("mastery_criteria") or []
+            nodes.append({
+                "id": nid,
+                "course_id": None, "unit_id": None,
+                "name": name,
+                "aliases": json.dumps(n.get("aliases") or [], ensure_ascii=False),
+                "kind": "semantic",
+                "difficulty": n.get("difficulty"),
+                "order_index": int(n.get("order_index") or 9000) + i,
+                "definition": str(n.get("definition") or "").strip() or None,
+                "subject_family": family,
+                "node_type": ntype,
+                "importance_level": n.get("importance_level"),
+                "source_ref": str(n.get("source_ref") or "").strip() or None,
+                "mastery_criteria": json.dumps(crit, ensure_ascii=False) if crit else None,
+            })
+        for e in doc.get("edges") or []:
+            if isinstance(e, dict):
+                raw_edges.append(e)
+
+    edges: list[dict] = []
+    for e in raw_edges:
+        src = str(e.get("src") or "").strip()
+        dst = str(e.get("dst") or "").strip()
+        src = src if src.startswith((OWN, CUR_PREFIX)) else CUR_PREFIX + src
+        dst = dst if dst.startswith((OWN, CUR_PREFIX)) else CUR_PREFIX + dst
+        if src not in seen or dst not in seen or src == dst:
+            stat["bad_endpoint"] += 1
+            continue
+        st = str(e.get("strength") or "soft").strip().lower()
+        edges.append({
+            "src_kp": src, "dst_kp": dst,
+            "kind": str(e.get("kind") or "prerequisite"),
+            "strength": st if st in ("hard", "soft") else "soft",
+            "source_ref": str(e.get("source_ref") or "").strip() or None,
+        })
+
+    stat["nodes"] = len(nodes)
+    stat["edges"] = len(edges)
+    return nodes, edges, stat
+
+
+# ===========================================================================
 # 规范化：节点
 # ===========================================================================
 
@@ -186,6 +304,7 @@ def normalize_nodes(topics: list[dict], std_items: dict | None = None) -> tuple[
     std_hit = 0
     std_refs = 0
     std_page = 0
+    book_fixed = 0
 
     for t in topics:
         if not isinstance(t, dict):
@@ -203,13 +322,13 @@ def normalize_nodes(topics: list[dict], std_items: dict | None = None) -> tuple[
 
         prefix = raw_id.split("_")[0]
         subject, family = SUBJECTS.get(prefix, (prefix, "science"))
+        chapter_raw = str(t.get("chapter") or "").strip()
 
         # REPAIR：空名节点无法被任何按名检索的下游使用（K12-KGraph 实测有 6 个
         # 被引用 16 次的空名节点）。用 chapter 兜底，兜不住才跳过。
         if not name:
-            chapter = str(t.get("chapter") or "").strip()
-            if chapter:
-                name = chapter[:60]
+            if chapter_raw:
+                name = chapter_raw[:60]
             else:
                 skipped_empty.append(kp_id)
                 continue
@@ -246,7 +365,14 @@ def normalize_nodes(topics: list[dict], std_items: dict | None = None) -> tuple[
 
         # source_ref = 「教材：<章>；<课标 cms-xxx（印刷页 N）>」
         # 设计文档里 source_ref 的定位就是「教材册次+页码 / 课标条目号」，两者都塞这里。
-        chapter = str(t.get("chapter") or "").strip()
+        # 册次先归一（BOOK_FIX）：只换开头那一段，后面的「第X章 章名 小节号」原样保留。
+        chapter = chapter_raw
+        if chapter:
+            head, _, tail = chapter.partition(" ")
+            fixed = fix_book(prefix, head)
+            if fixed != head:
+                chapter = f"{fixed} {tail}".strip()
+                book_fixed += 1
         ids = [str(s.get("id")) for s in (t.get("standards") or [])
                if isinstance(s, dict) and s.get("id")]
         sref = standard_ref(ids, std_items)
@@ -281,6 +407,7 @@ def normalize_nodes(topics: list[dict], std_items: dict | None = None) -> tuple[
         "std_hit": std_hit,
         "std_refs": std_refs,
         "std_page": std_page,
+        "book_fixed": book_fixed,
     }
 
 
@@ -409,9 +536,14 @@ def write(conn: sqlite3.Connection, nodes: list[dict], edges: list[dict], versio
              "VALUES(?,?,?,?,?)")
 
     with conn:                                   # 事务：异常自动回滚
-        conn.execute("DELETE FROM kp_edges WHERE src_kp LIKE ? OR dst_kp LIKE ?",
-                     (OWN + "%", OWN + "%"))
-        conn.execute("DELETE FROM kp_nodes WHERE id LIKE ?", (OWN + "%",))
+        # 两个来源一起清：cn:（底座）+ cur:（人工补充）。业务表不受影响。
+        conn.execute(
+            "DELETE FROM kp_edges WHERE src_kp LIKE ? OR dst_kp LIKE ? "
+            "OR src_kp LIKE ? OR dst_kp LIKE ?",
+            (OWN + "%", OWN + "%", CUR_PREFIX + "%", CUR_PREFIX + "%"),
+        )
+        conn.execute("DELETE FROM kp_nodes WHERE id LIKE ? OR id LIKE ?",
+                     (OWN + "%", CUR_PREFIX + "%"))
         conn.executemany(sql_n, [tuple(r[c] for c in cols) for r in nodes])
         conn.executemany(sql_e, [(e["src_kp"], e["dst_kp"], e["kind"],
                                   e["strength"], e["source_ref"]) for e in edges])
@@ -461,6 +593,15 @@ def build_report(st: dict, ver: str, outs: dict, dry: bool) -> str:
     L += ["", "### 按学科", "", "| 学科 | 节点数 |", "|---|---|"]
     for k, v in n["by_subject"].most_common():
         L.append(f"| {k} | {v} |")
+
+    cur = st.get("curation") or {}
+    if cur.get("files"):
+        L += ["", "## 人工补充源（kb_curation）", "",
+              f"- 文件：{'、'.join(cur['files'])}",
+              f"- 节点 {cur['nodes']} / 边 {cur['edges']}"
+              f"（端点缺失丢弃 {cur['bad_endpoint']}，重复 id 跳过 {cur['dup']}）",
+              "- 前缀 `cur:`，与底座 `cn:` 一起入库、一起重建；文件本身在 git 里，可 diff、可审计。",
+              ""]
 
     L += ["", "## 课标依据", "",
           f"- 有课标条目引用的知识点：**{n['std_hit']}** / {n['total']}"
@@ -532,6 +673,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cn", default="data/cn-taxonomy", help="cn-taxonomy 目录")
     ap.add_argument("--db", default=None, help="sqlite 路径（默认 CLASSROOM_DB / 项目默认）")
+    ap.add_argument("--curation", default="kb_curation", help="人工补充源目录")
     ap.add_argument("--dry-run", action="store_true", help="只校验 + 出报告，不写库")
     ap.add_argument("--report", default="reports/kb_build.md")
     a = ap.parse_args()
@@ -547,7 +689,17 @@ def main() -> None:
     std_items = load_standards(cn_dir)
     say(f"[1/4] 课标条目 {len(std_items)} 条")
     nodes, nstat = normalize_nodes(topics, std_items)
+
+    # 人工补充源（kb_curation/*.json）：单独前缀 cur:，与 cn: 一起入库
+    cur_nodes, cur_edges, cstat = load_curation(pathlib.Path(a.curation), {r["id"] for r in nodes})
+    if cstat["files"]:
+        say(f"[+] 人工补充 {len(cstat['files'])} 个文件：节点 {cstat['nodes']} 边 {cstat['edges']} "
+            f"（端点缺失丢弃 {cstat['bad_endpoint']}）")
+    nodes += cur_nodes
     edges, estat = normalize_edges(deps, {r["id"] for r in nodes})
+    edges += cur_edges
+    nstat["total"] = len(nodes)
+    estat["total"] = len(edges)
     say(f"[2/4] 节点={nstat['total']} 边={estat['total']} "
         f"断环={len(estat['broken'])} 空名跳过={len(nstat['skipped_empty'])} "
         f"课标依据={nstat['std_hit']}")
@@ -571,20 +723,23 @@ def main() -> None:
         conn = connect(a.db)
         try:
             write(conn, nodes, edges, ver)
-            got_n = conn.execute("SELECT COUNT(*) c FROM kp_nodes WHERE id LIKE 'cn:%'").fetchone()["c"]
+            got_n = conn.execute(
+                "SELECT COUNT(*) c FROM kp_nodes WHERE id LIKE 'cn:%' OR id LIKE 'cur:%'"
+            ).fetchone()["c"]
             got_e = conn.execute(
-                "SELECT COUNT(*) c FROM kp_edges WHERE src_kp LIKE 'cn:%'").fetchone()["c"]
+                "SELECT COUNT(*) c FROM kp_edges WHERE src_kp LIKE 'cn:%' "
+                "OR src_kp LIKE 'cur:%'").fetchone()["c"]
             kv = conn.execute("SELECT value FROM meta WHERE key='kb_version'").fetchone()
         finally:
             conn.close()
         if got_n != nstat["total"]:
             raise SystemExit(f"[FATAL] 写后节点数对不上：{got_n} != {nstat['total']}")
-        say(f"[ok] 库内 cn: 节点={got_n} 边={got_e} kb_version={kv['value']}")
+        say(f"[ok] 库内节点={got_n} 边={got_e} kb_version={kv['value']}")
 
     out = pathlib.Path(a.report)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
-        build_report({"nodes": nstat, "edges": estat}, ver,
+        build_report({"nodes": nstat, "edges": estat, "curation": cstat}, ver,
                      {"topics": topics_p, "dependencies": deps_p}, a.dry_run),
         encoding="utf-8",
     )
