@@ -161,6 +161,8 @@ def main() -> None:
         rings[kind] = find_cycles(nbr)
 
     # ---------- 覆盖率
+    # 底座（cn:）与人工补充（cur:）分开统计 —— 人工补的骨架缺定义是**正常状态**，
+    # 混在一起会把底座的质量指标拉下来，然后就有人想去删数据（本末倒置）。
     rows = conn.execute(f"""
         SELECT {family_expr} AS family,
                COUNT(*) AS nodes,
@@ -168,9 +170,22 @@ def main() -> None:
                ROUND(AVG({def_expr} <> ''), 3) AS def_cov,
                ROUND(AVG({imp_expr} IS NOT NULL), 3) AS imp_cov
         FROM kp_nodes n
+        WHERE n.id NOT LIKE 'cur:%'
         GROUP BY family
         ORDER BY nodes DESC
     """).fetchall()
+
+    cur_rows = conn.execute(f"""
+        SELECT {family_expr} AS family,
+               COUNT(*) AS nodes,
+               ROUND(AVG({src_expr} <> ''), 3) AS src_cov,
+               ROUND(AVG({def_expr} <> ''), 3) AS def_cov,
+               ROUND(AVG({imp_expr} IS NOT NULL), 3) AS imp_cov
+        FROM kp_nodes n
+        WHERE n.id LIKE 'cur:%'
+        GROUP BY family
+        ORDER BY nodes DESC
+    """).fetchall() if has_col(conn, "kp_nodes", "source_ref") else []
 
     strength_rows = []
     if e_has_strength:
@@ -194,6 +209,9 @@ def main() -> None:
     for r in rows:
         say(f"     family={r['family']!s:<12} nodes={r['nodes']:<6} "
             f"src={r['src_cov']!s:<6} def={r['def_cov']!s:<6} imp={r['imp_cov']}")
+    for r in cur_rows:
+        say(f"     curation[{r['family']}] nodes={r['nodes']} "
+            f"src={r['src_cov']} def={r['def_cov']} imp={r['imp_cov']}")
     say(f"     edges={sum(r['edges'] for r in strength_rows)}")
 
     # ---------- 写报告
@@ -208,7 +226,9 @@ def main() -> None:
     ]
     for kind in DAG_KINDS:
         L.append(f"- `{kind}` 环：**{len(rings[kind])}**")
-    L += ["", "## 覆盖率（按学科族）", "",
+    L += ["", "## 覆盖率 —— 底座（cn:）", "",
+          "> 只统计上游底座。人工补充（cur:）单独一节，避免骨架节点拉低底座指标。",
+          "",
           "| 学科族 | 节点数 | 溯源覆盖率 | 定义覆盖率 | 课标层级覆盖率 |",
           "|---|---|---|---|---|"]
     for r in rows:
@@ -216,6 +236,16 @@ def main() -> None:
                  f"{r['def_cov']} | {r['imp_cov']} |")
     if not rows:
         L.append("| （无数据） | 0 | - | - | - |")
+
+    if cur_rows:
+        L += ["", "## 覆盖率 —— 人工补充（cur:）", "",
+              "| 学科族 | 节点数 | 溯源覆盖率 | 定义覆盖率 | 课标层级覆盖率 |",
+              "|---|---|---|---|---|"]
+        for r in cur_rows:
+            L.append(f"| {r['family']} | {r['nodes']} | {r['src_cov']} | "
+                     f"{r['def_cov']} | {r['imp_cov']} |")
+        L += ["", "> 定义/课标为空是**待补状态**，不是缺陷：补定义必须取教材原句，"
+              "补课标必须写条目号 —— 编一个比留空更糟。", ""]
 
     L += ["", "## 边与强度填充", "", "| 边类型 | 条数 | strength 填充率 |", "|---|---|---|"]
     for r in strength_rows:
