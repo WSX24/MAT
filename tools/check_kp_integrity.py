@@ -147,8 +147,18 @@ def main() -> None:
             "SELECT src_kp AS k FROM kp_edges UNION SELECT dst_kp AS k FROM kp_edges"
         )
     }
-    all_ids = {r["id"] for r in conn.execute("SELECT id FROM kp_nodes")}
-    orphans = sorted(all_ids - touched)
+    # 孤儿分两类，含义完全不同：
+    #   · naked   —— 既没有边、也没有出处：**真垃圾**，该修该删；
+    #   · isolated —— 有出处但没有前置关系：**上游特性**，不是缺陷。
+    #     K12-KGraph 的 Concept 有 45% 只有 appears_in、没有 prerequisites_for，
+    #     它们的教学顺序隐含在教材章节里，本来就不该编出前置边。
+    naked, isolated = [], []
+    for r in conn.execute("SELECT id, source_ref FROM kp_nodes"):
+        if r["id"] in touched:
+            continue
+        (isolated if (r["source_ref"] or "").strip() else naked).append(r["id"])
+    orphans = sorted(naked)          # 只有 naked 算「孤儿」
+    isolated = sorted(isolated)
 
     # ---------- 环（按边类型分开算）
     rings: dict[str, list[list[str]]] = {}
@@ -161,31 +171,25 @@ def main() -> None:
         rings[kind] = find_cycles(nbr)
 
     # ---------- 覆盖率
-    # 底座（cn:）与人工补充（cur:）分开统计 —— 人工补的骨架缺定义是**正常状态**，
-    # 混在一起会把底座的质量指标拉下来，然后就有人想去删数据（本末倒置）。
+    # 覆盖率必须按**来源**分开统计：三个来源的字段完整度不同（cn 有课标条目、
+    # k12 只有教材章节、cur 是人补的骨架）。混成一把尺子，就会有人为了数字好看
+    # 去删数据 —— 那是本末倒置。分开报，每个来源各自对自己的完整度负责。
+    src_of = ("CASE WHEN n.id LIKE 'cn:%'  THEN 'cn'  "
+              "     WHEN n.id LIKE 'k12:%' THEN 'k12' "
+              "     WHEN n.id LIKE 'cur:%' THEN 'cur'  "
+              "     ELSE 'other' END")
     rows = conn.execute(f"""
-        SELECT {family_expr} AS family,
+        SELECT {src_of} AS src,
+               {family_expr} AS family,
                COUNT(*) AS nodes,
                ROUND(AVG({src_expr} <> ''), 3) AS src_cov,
                ROUND(AVG({def_expr} <> ''), 3) AS def_cov,
                ROUND(AVG({imp_expr} IS NOT NULL), 3) AS imp_cov
         FROM kp_nodes n
-        WHERE n.id NOT LIKE 'cur:%'
-        GROUP BY family
-        ORDER BY nodes DESC
+        GROUP BY src, family
+        ORDER BY src, nodes DESC
     """).fetchall()
-
-    cur_rows = conn.execute(f"""
-        SELECT {family_expr} AS family,
-               COUNT(*) AS nodes,
-               ROUND(AVG({src_expr} <> ''), 3) AS src_cov,
-               ROUND(AVG({def_expr} <> ''), 3) AS def_cov,
-               ROUND(AVG({imp_expr} IS NOT NULL), 3) AS imp_cov
-        FROM kp_nodes n
-        WHERE n.id LIKE 'cur:%'
-        GROUP BY family
-        ORDER BY nodes DESC
-    """).fetchall() if has_col(conn, "kp_nodes", "source_ref") else []
+    cur_rows = []
 
     strength_rows = []
     if e_has_strength:
@@ -203,7 +207,8 @@ def main() -> None:
 
     # ---------- 控制台摘要
     say(f"[ok] db = {a.db or os.environ.get('CLASSROOM_DB') or '<default>'}")
-    say(f"     nodes={total}  empty_name={len(empty_name)}  orphans={len(orphans)}")
+    say(f"     nodes={total}  empty_name={len(empty_name)}  orphans={len(orphans)}  "
+        f"no_prereq_but_sourced={len(isolated)}")
     for kind in DAG_KINDS:
         say(f"     cycles[{kind}] = {len(rings[kind])}")
     for r in rows:
@@ -222,30 +227,24 @@ def main() -> None:
         "",
         f"- 节点总数：**{total}**",
         f"- 空名节点：**{len(empty_name)}**",
-        f"- 孤儿节点：**{len(orphans)}**",
+        f"- 孤儿节点（无边且无出处，真垃圾）：**{len(orphans)}**",
+        f"- 有出处但无前置关系（上游特性，非缺陷）：**{len(isolated)}**",
     ]
     for kind in DAG_KINDS:
         L.append(f"- `{kind}` 环：**{len(rings[kind])}**")
-    L += ["", "## 覆盖率 —— 底座（cn:）", "",
-          "> 只统计上游底座。人工补充（cur:）单独一节，避免骨架节点拉低底座指标。",
+    L += ["", "## 覆盖率（按来源 × 学科族）", "",
+          "> 三个来源的字段完整度本来就不同，混成一把尺子就会有人为了数字好看去删数据。",
+          "> 分开报，各自对自己的完整度负责。",
           "",
-          "| 学科族 | 节点数 | 溯源覆盖率 | 定义覆盖率 | 课标层级覆盖率 |",
-          "|---|---|---|---|---|"]
+          "| 来源 | 学科族 | 节点数 | 溯源覆盖率 | 定义覆盖率 | 课标层级覆盖率 |",
+          "|---|---|---|---|---|---|"]
+    label = {"cn": "cn（cn-taxonomy 主源）", "k12": "k12（K12-KGraph 补充）",
+             "cur": "cur（人工补充）", "other": "other"}
     for r in rows:
-        L.append(f"| {r['family']} | {r['nodes']} | {r['src_cov']} | "
-                 f"{r['def_cov']} | {r['imp_cov']} |")
+        L.append(f"| {label.get(r['src'], r['src'])} | {r['family']} | {r['nodes']} | "
+                 f"{r['src_cov']} | {r['def_cov']} | {r['imp_cov']} |")
     if not rows:
-        L.append("| （无数据） | 0 | - | - | - |")
-
-    if cur_rows:
-        L += ["", "## 覆盖率 —— 人工补充（cur:）", "",
-              "| 学科族 | 节点数 | 溯源覆盖率 | 定义覆盖率 | 课标层级覆盖率 |",
-              "|---|---|---|---|---|"]
-        for r in cur_rows:
-            L.append(f"| {r['family']} | {r['nodes']} | {r['src_cov']} | "
-                     f"{r['def_cov']} | {r['imp_cov']} |")
-        L += ["", "> 定义/课标为空是**待补状态**，不是缺陷：补定义必须取教材原句，"
-              "补课标必须写条目号 —— 编一个比留空更糟。", ""]
+        L.append("| （无数据） | 0 | - | - | - | - |")
 
     L += ["", "## 边与强度填充", "", "| 边类型 | 条数 | strength 填充率 |", "|---|---|---|"]
     for r in strength_rows:
@@ -274,8 +273,13 @@ def main() -> None:
             L.append(f"（共 {len(empty_name)} 个，只列前 50）")
             L.append("")
 
+    if isolated:
+        L += ["## 有出处但无前置关系（前 20，不是缺陷）", "", "```"]
+        L += isolated[:20]
+        L += ["```", ""]
+
     if orphans:
-        L += ["## 孤儿节点（前 50）", "", "```"]
+        L += ["## 孤儿节点（无边且无出处，前 50）", "", "```"]
         L += orphans[:50]
         L += ["```", ""]
 

@@ -16,6 +16,27 @@
 | └ `dependencies.json` | 1.3 MB | `6bda15891144cb00` | 同上 | 同上 |
 | 原始包 `cn-math-taxonomy-data-v2026.11.27.zip` | 5.2 MB | `4f2db5a4aac219ce` | 同上 | 同上 |
 
+### K12-KGraph 四科（补充源，`k12:` 前缀）
+
+| 文件 | 大小 | sha256（前16位） | 知识点数 |
+|---|---|---|---|
+| `data/k12kgraph/math.json` | 2.2 MB | `00ed25179bb4ad09` | 1,898 |
+| `data/k12kgraph/physics.json` | 1.9 MB | `2108bcb685554ecb` | 1,351 |
+| `data/k12kgraph/chemistry.json` | 4.6 MB | `6441ec8e247f8535` | 2,753 |
+| `data/k12kgraph/biology.json` | 2.7 MB | `c775d68709aaca2c` | 1,936 |
+
+下载命令：
+
+```bash
+for s in math physics chemistry biology; do
+  curl -L -o data/k12kgraph/$s.json \
+    "https://hf-mirror.com/datasets/lhpku20010120/K12-KGraph/resolve/main/K12-KGraph/subject_specific_KG/$s.json"
+done
+```
+
+> 为什么要有第二个来源：单个底座粒度不均 —— cn-taxonomy 物理是「一小节 1 个知识点」
+> （八上一册 29 个），K12-KGraph 同一册有 160 个。同名重叠只有 89 条，互补性强。
+
 ### 下载命令（可复制）
 
 ```bash

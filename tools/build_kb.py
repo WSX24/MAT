@@ -187,6 +187,134 @@ def unwrap_list(raw, key: str) -> list:
 
 
 # ===========================================================================
+# 第二个来源：K12-KGraph（理科 4 科的补充源）
+#
+# 为什么需要它：单个底座粒度不均 —— cn-taxonomy 的物理是「一小节 1 个知识点」
+# （八上一册 29 个），而 K12-KGraph 同一册有 160 个（长度、长度单位、参照物、
+# 运动与静止的相对性…）。实测物理同名重叠只有 89 条，合并后 262 → 约 1,520。
+#
+# 分工：
+#   · cn-taxonomy 是**主源** —— 带课标条目，负责"这条要求出自课标第几条"；
+#   · K12-KGraph 是**补充源** —— 带教材章节路径，负责粒度。
+#   重叠时保留 cn 那条（它有课标依据），K12 那条跳过并计数。
+#
+# 前缀 `k12:`，与 `cn:` / `cur:` 三个命名空间互不覆盖。
+# ===========================================================================
+
+K12_PREFIX = "k12:"
+K12_SUBJECT_NAMES = {"math": "数学", "physics": "物理", "chemistry": "化学", "biology": "生物"}
+
+
+def _norm_name(s: str) -> str:
+    """名字归一化：去括号补充、去标点空格，用于跨源去重。"""
+    s = re.sub(r"[（(][^）)]*[）)]", "", s or "")
+    return re.sub(r"[\s·・,，、;；:：\.。\-—/／]", "", s).lower()
+
+
+def load_k12kg(dir_path: pathlib.Path, known_norm: set[str]) -> tuple[list[dict], list[dict], dict]:
+    """读 K12-KGraph 的分科文件，返回 (节点行, 边行, 统计)。
+
+    `known_norm` 是已存在名字的归一化集合（来自 cn:），同名的不再重复建节点。
+    """
+    files = sorted(dir_path.glob("*.json")) if dir_path and dir_path.is_dir() else []
+    nodes: list[dict] = []
+    edges: list[dict] = []
+    stat = {"files": [], "nodes": 0, "edges": 0, "dup_name": 0, "no_loc": 0, "bad_endpoint": 0}
+    k12_ids: set[str] = set()
+
+    for f in files:
+        subject = f.stem
+        if subject not in K12_SUBJECT_NAMES:
+            continue
+        try:
+            doc = json.loads(f.read_text(encoding="utf-8-sig"))
+        except ValueError as e:
+            say(f"  [warn] {f.name} 解析失败（{e}）")
+            continue
+        stat["files"].append(f.name)
+        by_id = {n["id"]: n for n in doc.get("nodes") or [] if isinstance(n, dict) and n.get("id")}
+
+        # 位置链：Concept --appears_in--> Section --is_part_of--> Chapter --is_part_of--> Book
+        up: dict[str, str] = {}
+        appear: dict[str, str] = {}
+        for e in doc.get("edges") or []:
+            if not isinstance(e, dict):
+                continue
+            if e.get("type") == "is_part_of":
+                up[e["source"]] = e["target"]
+            elif e.get("type") == "appears_in":
+                appear[e["source"]] = e["target"]
+
+        def loc(nid: str) -> str:
+            sec = appear.get(nid)
+            parts = []
+            cur, hops = sec, 0
+            while cur and hops < 4:
+                nm = (by_id.get(cur) or {}).get("name")
+                if nm:
+                    parts.append(nm)
+                cur = up.get(cur)
+                hops += 1
+            return " ".join(reversed(parts))
+
+        for n in doc.get("nodes") or []:
+            if not isinstance(n, dict) or n.get("label") not in ("Concept", "Skill"):
+                continue
+            name = (n.get("name") or "").strip()
+            if not name:
+                continue
+            nn = _norm_name(name)
+            if nn in known_norm:
+                stat["dup_name"] += 1
+                continue
+            known_norm.add(nn)
+            nid = K12_PREFIX + n["id"]
+            k12_ids.add(nid)
+            props = n.get("properties") or {}
+            place = loc(n["id"])
+            if not place:
+                stat["no_loc"] += 1
+            nodes.append({
+                "id": nid,
+                "course_id": None, "unit_id": None,
+                "name": name,
+                "aliases": json.dumps([], ensure_ascii=False),
+                "kind": "semantic",
+                "difficulty": None,
+                "order_index": len(nodes),
+                "definition": str(props.get("definition") or "").strip() or None,
+                # importance 不入库：上游写的是「掌握/重要/了解」，其中「重要」不是课标词汇，
+                # 混进 importance_level 会让"课标三级"失去意义。宁可空着。
+                "importance_level": None,
+                "subject_family": "science",
+                "node_type": "concept" if n.get("label") == "Concept" else "skill",
+                "source_ref": f"教材：{place}" if place else None,
+                "mastery_criteria": None,
+            })
+
+        for e in doc.get("edges") or []:
+            if not isinstance(e, dict) or e.get("type") != "prerequisites_for":
+                continue
+            s = K12_PREFIX + str(e.get("source") or "")
+            d = K12_PREFIX + str(e.get("target") or "")
+            if s not in k12_ids or d not in k12_ids or s == d:
+                stat["bad_endpoint"] += 1
+                continue
+            edges.append((s, d, "hard",
+                          str((e.get("properties") or {}).get("relations") or "").strip()[:200] or None))
+
+    uniq: dict[tuple[str, str], tuple] = {}
+    for row in sorted(edges):
+        uniq.setdefault((row[0], row[1]), row)
+    broken: list[str] = []
+    kept, broken = break_cycles(list(uniq.values()))
+    stat["nodes"] = len(nodes)
+    stat["edges"] = len(kept)
+    stat["broken"] = broken
+    return nodes, kept, stat
+
+
+# ===========================================================================
 # 人工补充源 kb_curation/*.json
 #
 # 为什么要有它：build_kb 每次**全量重写** `cn:` 前缀的行。手工补的知识点如果没有
@@ -537,13 +665,15 @@ def write(conn: sqlite3.Connection, nodes: list[dict], edges: list[dict], versio
 
     with conn:                                   # 事务：异常自动回滚
         # 两个来源一起清：cn:（底座）+ cur:（人工补充）。业务表不受影响。
+        # 三个来源一起清：cn:（主源）+ k12:（补充源）+ cur:（人工）。业务表不受影响。
+        pref = (OWN + "%", K12_PREFIX + "%", CUR_PREFIX + "%")
         conn.execute(
             "DELETE FROM kp_edges WHERE src_kp LIKE ? OR dst_kp LIKE ? "
-            "OR src_kp LIKE ? OR dst_kp LIKE ?",
-            (OWN + "%", OWN + "%", CUR_PREFIX + "%", CUR_PREFIX + "%"),
+            "OR src_kp LIKE ? OR dst_kp LIKE ? OR src_kp LIKE ? OR dst_kp LIKE ?",
+            pref + pref,
         )
-        conn.execute("DELETE FROM kp_nodes WHERE id LIKE ? OR id LIKE ?",
-                     (OWN + "%", CUR_PREFIX + "%"))
+        conn.execute(
+            "DELETE FROM kp_nodes WHERE id LIKE ? OR id LIKE ? OR id LIKE ?", pref)
         conn.executemany(sql_n, [tuple(r[c] for c in cols) for r in nodes])
         conn.executemany(sql_e, [(e["src_kp"], e["dst_kp"], e["kind"],
                                   e["strength"], e["source_ref"]) for e in edges])
@@ -593,6 +723,18 @@ def build_report(st: dict, ver: str, outs: dict, dry: bool) -> str:
     L += ["", "### 按学科", "", "| 学科 | 节点数 |", "|---|---|"]
     for k, v in n["by_subject"].most_common():
         L.append(f"| {k} | {v} |")
+
+    k12 = st.get("k12") or {}
+    if k12.get("files"):
+        L += ["", "## 补充源（K12-KGraph）", "",
+              f"- 文件：{'、'.join(k12['files'])}",
+              f"- 新增节点 {k12['nodes']} / 边 {k12['edges']}"
+              f"（同名跳过 {k12['dup_name']}，无位置 {k12['no_loc']}，"
+              f"断环 {len(k12.get('broken') or [])}）",
+              "- `source_ref` = `教材：<册> <章> <节>`（K12-KGraph 的 appears_in/is_part_of 链还原）",
+              "- **`importance_level` 故意留空**：上游写「掌握/重要/了解」，"
+              "其中「重要」不是课标词汇，混进来会让三级失去意义",
+              ""]
 
     cur = st.get("curation") or {}
     if cur.get("files"):
@@ -673,6 +815,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cn", default="data/cn-taxonomy", help="cn-taxonomy 目录")
     ap.add_argument("--db", default=None, help="sqlite 路径（默认 CLASSROOM_DB / 项目默认）")
+    ap.add_argument("--k12kg", default="data/k12kgraph", help="K12-KGraph 分科文件目录")
     ap.add_argument("--curation", default="kb_curation", help="人工补充源目录")
     ap.add_argument("--dry-run", action="store_true", help="只校验 + 出报告，不写库")
     ap.add_argument("--report", default="reports/kb_build.md")
@@ -690,6 +833,14 @@ def main() -> None:
     say(f"[1/4] 课标条目 {len(std_items)} 条")
     nodes, nstat = normalize_nodes(topics, std_items)
 
+    # 第二个来源 K12-KGraph（补充源）：补理科粒度，前缀 k12:
+    known_norm = {_norm_name(r["name"]) for r in nodes}
+    k12_nodes, k12_edges, kstat = load_k12kg(pathlib.Path(a.k12kg), known_norm)
+    if kstat["files"]:
+        say(f"[+] K12-KGraph {len(kstat['files'])} 个文件：节点 {kstat['nodes']} 边 {kstat['edges']}"
+            f"（同名跳过 {kstat['dup_name']}，断环 {len(kstat.get('broken') or [])}）")
+    nodes += k12_nodes
+
     # 人工补充源（kb_curation/*.json）：单独前缀 cur:，与 cn: 一起入库
     cur_nodes, cur_edges, cstat = load_curation(pathlib.Path(a.curation), {r["id"] for r in nodes})
     if cstat["files"]:
@@ -697,7 +848,7 @@ def main() -> None:
             f"（端点缺失丢弃 {cstat['bad_endpoint']}）")
     nodes += cur_nodes
     edges, estat = normalize_edges(deps, {r["id"] for r in nodes})
-    edges += cur_edges
+    edges += k12_edges + cur_edges
     nstat["total"] = len(nodes)
     estat["total"] = len(edges)
     say(f"[2/4] 节点={nstat['total']} 边={estat['total']} "
@@ -724,11 +875,12 @@ def main() -> None:
         try:
             write(conn, nodes, edges, ver)
             got_n = conn.execute(
-                "SELECT COUNT(*) c FROM kp_nodes WHERE id LIKE 'cn:%' OR id LIKE 'cur:%'"
+                "SELECT COUNT(*) c FROM kp_nodes WHERE id LIKE 'cn:%' OR id LIKE 'k12:%' "
+                "OR id LIKE 'cur:%'"
             ).fetchone()["c"]
             got_e = conn.execute(
                 "SELECT COUNT(*) c FROM kp_edges WHERE src_kp LIKE 'cn:%' "
-                "OR src_kp LIKE 'cur:%'").fetchone()["c"]
+                "OR src_kp LIKE 'k12:%' OR src_kp LIKE 'cur:%'").fetchone()["c"]
             kv = conn.execute("SELECT value FROM meta WHERE key='kb_version'").fetchone()
         finally:
             conn.close()
@@ -739,7 +891,8 @@ def main() -> None:
     out = pathlib.Path(a.report)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
-        build_report({"nodes": nstat, "edges": estat, "curation": cstat}, ver,
+        build_report({"nodes": nstat, "edges": estat, "curation": cstat,
+                      "k12": kstat}, ver,
                      {"topics": topics_p, "dependencies": deps_p}, a.dry_run),
         encoding="utf-8",
     )
