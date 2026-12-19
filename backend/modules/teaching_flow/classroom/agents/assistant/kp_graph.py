@@ -250,7 +250,17 @@ def prereq_chain(conn: sqlite3.Connection, kp: str, *, depth: int = 3) -> list[s
 
 
 def nodes_of_course(conn: sqlite3.Connection, course_id: str) -> list[dict]:
-    """课程的概念图节点（semantic 在前，按 order_index）。"""
+    """课程的概念图节点。
+
+    优先通过 `units.kp_ids` 读**全局知识库**；只有没有映射的旧课程才回退到
+    `kp_nodes.course_id`（运行期由 ensure_kp 写入的课程标签）。
+    两种数据不能混用，否则同一课程会出现两套 id。
+    """
+    from backend.modules.teaching_flow.classroom.store import kb_repo
+
+    ids = kb_repo.kp_ids_for_course(conn, course_id)
+    if ids:
+        return kb_repo.nodes_by_ids(conn, ids)
     rows = conn.execute(
         "SELECT * FROM kp_nodes WHERE course_id=? "
         "ORDER BY CASE kind WHEN 'semantic' THEN 0 ELSE 1 END, order_index",
@@ -259,7 +269,27 @@ def nodes_of_course(conn: sqlite3.Connection, course_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def nodes_of_unit(conn: sqlite3.Connection, unit_id: str) -> list[dict]:
+    """单元的概念图节点：优先全局 `units.kp_ids`，无映射才走旧 unit_id。"""
+    from backend.modules.teaching_flow.classroom.store import kb_repo
+
+    ids = kb_repo.kp_ids_for_unit(conn, unit_id)
+    if ids:
+        return kb_repo.nodes_by_ids(conn, ids)
+    rows = conn.execute(
+        "SELECT * FROM kp_nodes WHERE unit_id=? "
+        "ORDER BY CASE kind WHEN 'semantic' THEN 0 ELSE 1 END, order_index",
+        (unit_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def edges_of_course(conn: sqlite3.Connection, course_id: str) -> list[dict]:
+    from backend.modules.teaching_flow.classroom.store import kb_repo
+
+    ids = kb_repo.kp_ids_for_course(conn, course_id)
+    if ids:
+        return kb_repo.edges_for_kps(conn, ids)
     rows = conn.execute(
         "SELECT e.* FROM kp_edges e JOIN kp_nodes n ON n.id=e.src_kp "
         "WHERE n.course_id=? ORDER BY e.kind, e.src_kp, e.dst_kp",
@@ -270,11 +300,8 @@ def edges_of_course(conn: sqlite3.Connection, course_id: str) -> list[dict]:
 
 def semantic_kps(conn: sqlite3.Connection, unit_id: str) -> list[str]:
     """某单元的语义 kp 列表（题量公式用；页号派生的不返回）。"""
-    rows = conn.execute(
-        "SELECT id, kind FROM kp_nodes WHERE unit_id=? ORDER BY order_index",
-        (unit_id,),
-    ).fetchall()
-    return [r["id"] for r in rows if (r["kind"] or KIND_SEMANTIC) == KIND_SEMANTIC]
+    rows = nodes_of_unit(conn, unit_id)
+    return [r["id"] for r in rows if (r.get("kind") or KIND_SEMANTIC) == KIND_SEMANTIC]
 
 
 # ===========================================================================

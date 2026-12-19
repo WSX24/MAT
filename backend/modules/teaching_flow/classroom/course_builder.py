@@ -1032,6 +1032,10 @@ async def _job_outline(session_id: str) -> None:
             outline = course_plan.offline_outline(req)
             _task_log(row, "已用规则排出大纲（可在下一步手动调整）")
 
+        # 用户提出的学习需求 → 知识库候选 kp。只有明确匹配才绑定，
+        # 匹配不到就保留空 kp_ids，交给后续人工选择，不伪造映射。
+        from backend.modules.teaching_flow.classroom.store import kb_repo
+        outline = kb_repo.attach_outline_kps(conn, outline)
         _set_task(row, stage="整理章单元", percent=80.0)
         row["outline_json"] = _dumps(outline)
         row["phase"] = "editing_outline"
@@ -1132,6 +1136,8 @@ def save_outline(conn, session_id: str, outline: Any) -> dict:
         raise BuilderError("大纲还不能用：" + "；".join(problems[:4]))
     req = _loads(row["requirements_json"], {}) or {}
     normalized = course_plan.normalize_outline(outline, req)
+    from backend.modules.teaching_flow.classroom.store import kb_repo
+    normalized = kb_repo.attach_outline_kps(conn, normalized)
     row["outline_json"] = _dumps(normalized)
     if row["phase"] == "editing_outline":
         row["phase"] = "editing_outline"
@@ -1155,6 +1161,12 @@ async def start_unit_designs(conn, session_id: str, outline: Any | None = None) 
     current = _loads(row["outline_json"], None)
     if not current:
         raise BuilderError("还没有生成课程大纲：先生成再确认", "conflict")
+
+    # 确认大纲时再附着一次：用户可能刚改过单元标题或知识清单。
+    from backend.modules.teaching_flow.classroom.store import kb_repo
+    current = kb_repo.attach_outline_kps(conn, current)
+    row["outline_json"] = _dumps(current)
+    _save_row(conn, row)
 
     row["phase"] = "generating_course"
     row["task_kind"] = "design"
@@ -1393,6 +1405,9 @@ def _persist_course(conn, row: dict, outline: dict, designs: dict[str, dict]) ->
     盘上的形状必须与 flow.py 的一次运行一致（00_spec / 01_blueprint / 02_targets /
     03_unit_*.result.md），因为「生成 PPT」那一步就是 `flow.py --resume <这里>`。
     """
+    # 入库前保底再解析一次，确保 upsert_unit 能拿到 kp_ids；已选中的不覆盖。
+    from backend.modules.teaching_flow.classroom.store import kb_repo
+    outline = kb_repo.attach_outline_kps(conn, outline)
     title = outline.get("course_title") or "未命名课程"
     run_dir = _new_run_dir(title)
     blueprint = course_plan.outline_to_blueprint(outline)
@@ -1476,6 +1491,7 @@ def _persist_course(conn, row: dict, outline: dict, designs: dict[str, dict]) ->
                 "pptx_path": "",
                 "slides": 0,
                 "est_sec": None,
+                "kp_ids": list(unit.get("kp_ids") or []),
             })
             order += 1
     return course_id, run_dir, count

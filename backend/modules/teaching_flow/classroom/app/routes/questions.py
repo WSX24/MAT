@@ -62,7 +62,7 @@ def list_questions(unit_id: str = "", kp: str = "", type: str = "",
     items = ra.list_questions(conn, unit_id=unit_id, kp=kp, qtype=type,
                               quality=quality, status=status,
                               limit=limit, offset=offset)
-    total = ra.count_questions(conn, unit_id=unit_id, type=type,
+    total = ra.count_questions(conn, unit_id=unit_id, kp=kp, type=type,
                                status=status, quality=quality)
     return {"items": [ra.public_view(q) for q in items], "total": total,
             "limit": limit, "offset": offset}

@@ -32,7 +32,9 @@ from pathlib import Path
 #:     duplicate column —— 幂等是这条迁移的唯一要求）。
 #: 7 = 知识点自带一道「课堂提问」（`kp_nodes.check_question`，JSON）。
 #:     用途只是**课堂口头提问的参考素材**，不进 `questions` 表、不参与判分。
-SCHEMA_VERSION = 7
+#: 8 = `units.kp_ids`：课程单元与全局知识库的关联。全局 kp 行不写 course_id/unit_id，
+#:     由单元保存 id 列表；K0 读取层据此解析课程/单元图谱。
+SCHEMA_VERSION = 8
 
 HERE = Path(__file__).resolve().parent
 #: TeachingFlow/classroom/store → TeachingFlow/classroom
@@ -149,6 +151,11 @@ def migrate(conn: sqlite3.Connection) -> int:
         # 它不是作业题（太短、无区分度、多数是术语回忆），
         # 所以**不写进 questions 表**，也就不进作业选题池、不进判分链路。
         _add_column_if_missing(conn, "kp_nodes", "check_question", "TEXT")
+
+    if current < 8:
+        # 全局知识库与课程单元之间的唯一桥接字段。JSON 数组，例如
+        # '["cn:cnm_h219", "cn:cnm_h220"]'。旧单元为 NULL，读取层继续走旧课程标签。
+        _add_column_if_missing(conn, "units", "kp_ids", "TEXT")
 
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('schema_version', ?) "

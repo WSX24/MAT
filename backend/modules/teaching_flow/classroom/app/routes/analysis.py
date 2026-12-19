@@ -35,6 +35,10 @@ class RebuildIn(BaseModel):
     course_id: str = ""
 
 
+class UnitKpsIn(BaseModel):
+    kp_ids: list[str] = []
+
+
 # ===========================================================================
 # 错题本（A-04）
 # ===========================================================================
@@ -188,14 +192,12 @@ def kp_graph(course_id: str = "", unit_id: str = "",
             raise not_found("这个单元")
         course_id = str(unit.get("course_id") or "")
 
-    nodes = G.nodes_of_course(conn, course_id) if course_id else []
-    if unit_id:
-        nodes = [n for n in nodes if n.get("unit_id") == unit_id]
-        allowed = {n["id"] for n in nodes}
-        edges = [e for e in G.edges_of_course(conn, course_id)
-                 if e["src_kp"] in allowed and e["dst_kp"] in allowed]
-    else:
-        edges = G.edges_of_course(conn, course_id) if course_id else []
+    # 单元有 kp_ids 时必须从单元映射读全局知识库，不能再按节点的 unit_id 过滤。
+    nodes = G.nodes_of_unit(conn, unit_id) if unit_id else (
+        G.nodes_of_course(conn, course_id) if course_id else [])
+    allowed = {n["id"] for n in nodes}
+    edges = [e for e in G.edges_of_course(conn, course_id)
+             if e["src_kp"] in allowed and e["dst_kp"] in allowed] if course_id else []
     return {
         "course_id": course_id,
         "nodes": [{"id": n["id"], "name": n.get("name") or n["id"],
@@ -205,6 +207,33 @@ def kp_graph(course_id: str = "", unit_id: str = "",
                   for e in edges],
         "totals": {"nodes": len(nodes), "edges": len(edges)},
     }
+
+
+@router.get("/kb/search")
+def kb_search(q: str = "", subject: str = "", limit: int = 12,
+              conn=Depends(deps.get_conn)) -> dict:
+    """给交互式建课提供知识库候选。只搜索，不替用户做最终绑定。"""
+    from backend.modules.teaching_flow.classroom.store import kb_repo
+
+    items = kb_repo.search_kps(conn, q, subject=subject, limit=limit)
+    return {"query": q, "subject": subject, "total": len(items), "items": items}
+
+
+@router.put("/units/{unit_id}/kps")
+def set_unit_kps(unit_id: str, payload: UnitKpsIn,
+                 conn=Depends(deps.get_conn)) -> dict:
+    """用户确认单元与知识库的映射；不存在的 id 直接 400，不静默丢。"""
+    from backend.modules.teaching_flow.classroom.store import kb_repo
+
+    unit = repo.get_unit(conn, unit_id)
+    if unit is None:
+        raise not_found("这个单元")
+    valid, missing = kb_repo.validate_kp_ids(conn, payload.kp_ids)
+    if missing:
+        raise bad_request("这些知识点不存在：" + "、".join(missing[:5]))
+    repo.set_unit_kps(conn, unit_id, valid)
+    return {"unit_id": unit_id, "kp_ids": valid,
+            "nodes": kb_repo.nodes_by_ids(conn, valid)}
 
 
 @router.get("/kp-graph/{kp}/prereq")

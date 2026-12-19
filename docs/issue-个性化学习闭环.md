@@ -27,6 +27,22 @@
 
 ---
 
+## 实施进展（2026-12-19）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| **K0 全局读取层** | ✅ 已完成 | schema v8 增加 `units.kp_ids`；新增 `store/kb_repo.py`；`nodes_of_course/unit`、`edges_of_course`、`semantic_kps` 与 `/kp-graph` 已按映射读全局 kp，旧课程保留回退 |
+| **A1 kp 查题修复** | ✅ 已完成 | `list_questions` / `count_questions` 先按 kp 过滤再分页；`cn:cnm_h217` 在 limit=1/10/50/200 下均返回正确结果 |
+| **K1 建课选点（后端）** | ✅ 后端完成，交互界面待做 | 大纲生成、编辑、确认和入库时会附着明确匹配的 kp；新增 `GET /api/v1/kb/search` 与 `PUT /api/v1/units/{id}/kps` 支持用户搜索与确认 |
+| **K3 存量迁移** | ✅ 已完成 | 10 个单元已写 `kp_ids`；5 份旧 `plan.json` 的 348 处 kp 引用全部可解析；映射在 `kb_curation/unit_kp_map.json`，可重复执行 |
+| **K2 出片挂真实 kp** | ⏳ 未开始 | `script_gen._kp_for()` 仍是下一步，不在本次完成范围内 |
+| **K4 课堂提问运行时** | ⏳ 未开始 | 提问数据已入库，但 `PlanUnit` 字段、回填与探针改造未做 |
+| **K6 真实小测** | ⏳ 未开始 | `submissions` / `weak_points` 仍为 0；还需先约定作答导入契约 |
+
+**验证**：全量后端测试 **1014 passed，1 skipped**；新增 `backend/tests/test_kb_integration.py` 9 项，覆盖全局图谱、旧数据回退、kp 过滤分页、建课附着和非法 id 拒绝。
+
+---
+
 ## 分工
 
 | 线 | 负责人 | 范围 | 项数 |

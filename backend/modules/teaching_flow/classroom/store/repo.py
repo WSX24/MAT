@@ -184,9 +184,9 @@ def upsert_unit(conn: sqlite3.Connection, unit: dict) -> None:
     """
     conn.execute(
         """INSERT INTO units(id, course_id, chapter, title, order_index, pptx_path,
-                             slides, est_sec, plan_source, prepared_at)
+                             slides, est_sec, plan_source, prepared_at, kp_ids)
            VALUES(:id, :course_id, :chapter, :title, :order_index, :pptx_path,
-                  :slides, :est_sec, :plan_source, :prepared_at)
+                  :slides, :est_sec, :plan_source, :prepared_at, :kp_ids)
            ON CONFLICT(id) DO UPDATE SET
                course_id=excluded.course_id,
                chapter=excluded.chapter,
@@ -197,7 +197,10 @@ def upsert_unit(conn: sqlite3.Connection, unit: dict) -> None:
                est_sec=COALESCE(excluded.est_sec, units.est_sec),
                plan_source=CASE WHEN excluded.plan_source <> '' THEN excluded.plan_source
                                 ELSE units.plan_source END,
-               prepared_at=COALESCE(excluded.prepared_at, units.prepared_at)""",
+               prepared_at=COALESCE(excluded.prepared_at, units.prepared_at),
+               -- 重扫课件时不应把人工建立的知识库映射抹掉；只有调用方显式
+               -- 传入 kp_ids（包括空数组）才更新这一列。
+               kp_ids=COALESCE(excluded.kp_ids, units.kp_ids)""",
         {
             "id": unit["id"],
             "course_id": unit.get("course_id") or "",
@@ -209,8 +212,19 @@ def upsert_unit(conn: sqlite3.Connection, unit: dict) -> None:
             "est_sec": unit.get("est_sec"),
             "plan_source": unit.get("plan_source") or "",
             "prepared_at": unit.get("prepared_at"),
+            "kp_ids": (
+                json.dumps(unit["kp_ids"], ensure_ascii=False)
+                if isinstance(unit.get("kp_ids"), list) else unit.get("kp_ids")
+            ),
         },
     )
+    conn.commit()
+
+
+def set_unit_kps(conn: sqlite3.Connection, unit_id: str, kp_ids: list[str]) -> None:
+    """显式设置单元的知识库映射（由用户选择或迁移脚本调用）。"""
+    conn.execute("UPDATE units SET kp_ids=? WHERE id=?",
+                 (json.dumps(kp_ids, ensure_ascii=False), unit_id))
     conn.commit()
 
 

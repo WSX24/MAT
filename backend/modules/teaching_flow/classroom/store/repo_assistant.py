@@ -123,15 +123,17 @@ def list_questions(conn: sqlite3.Connection, *, unit_id: str = "", kp: str = "",
     if status:
         sql.append("AND status=?")
         args.append(status)
+    if kp:
+        # kp 过滤必须发生在 ORDER/LIMIT 之前。旧实现先 LIMIT 再在 Python 过滤，
+        # 目标题不在第一批时就会“库里有题、接口却返回空”。
+        sql.append("AND EXISTS (SELECT 1 FROM json_each(questions.kp) AS je WHERE je.value=?)")
+        args.append(kp)
     sql.append("ORDER BY CASE difficulty WHEN 'easy' THEN 0 WHEN 'medium' THEN 1"
-               " WHEN 'hard' THEN 2 ELSE 3 END, created_at ASC")
+               " WHEN 'hard' THEN 2 ELSE 3 END, id ASC")
     sql.append("LIMIT ? OFFSET ?")
     args.extend([max(1, min(int(limit), 200)), max(0, int(offset))])
     rows = conn.execute(" ".join(sql), args).fetchall()
-    out = [_decode_question(r) for r in rows]
-    if kp:
-        out = [q for q in out if kp in (q.get("kp") or [])]
-    return out
+    return [_decode_question(r) for r in rows]
 
 
 def count_questions(conn: sqlite3.Connection, **filters: Any) -> int:
@@ -149,6 +151,10 @@ def count_questions(conn: sqlite3.Connection, **filters: Any) -> int:
         args.append(quality)
     else:
         sql.append("AND (quality_flag IS NULL OR quality_flag != 'suspect')")
+    kp = filters.get("kp") or ""
+    if kp:
+        sql.append("AND EXISTS (SELECT 1 FROM json_each(questions.kp) AS je WHERE je.value=?)")
+        args.append(kp)
     return int(conn.execute(" ".join(sql), args).fetchone()["n"] or 0)
 
 
