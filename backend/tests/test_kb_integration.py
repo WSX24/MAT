@@ -162,3 +162,37 @@ def test_set_unit_kps_rejects_unknown_id(conn):
         analysis_routes.set_unit_kps("u1", analysis_routes.UnitKpsIn(kp_ids=["cn:nope"]), conn)
     assert "不存在" in str(exc.value)
     assert kb_repo.kp_ids_for_unit(conn, "u1") == ["cn:a"]
+
+
+def test_prepare_unit_dependency_reads_unit_kp_ids():
+    """K2 入口：备料适配层把 unit_row.kp_ids 解析后传给内容管线。"""
+    from backend.modules.teaching_flow.classroom.app import deps
+
+    assert deps._unit_kp_ids({"kp_ids": '["cn:a", "k12:b", "cn:a", ""]'}) == ["cn:a", "k12:b"]
+    assert deps._unit_kp_ids({"kp_ids": ["cur:c", "cn:a"]}) == ["cur:c", "cn:a"]
+    assert deps._unit_kp_ids({"kp_ids": None}) == []
+    assert deps._unit_kp_ids({}) == []
+
+
+def test_prepare_unit_dependency_forwards_kp_ids(tmp_path, monkeypatch):
+    """真实备料入口用到 materialize 时，kp_ids 不能在半路被丢掉。"""
+    from backend.modules.teaching_flow.classroom.app import deps
+    from backend.modules.teaching_flow.classroom.studio import materialize
+
+    pptx = tmp_path / "映射单元.pptx"
+    pptx.write_bytes(b"placeholder")
+    seen: dict = {}
+
+    def fake_prepare(pptx_path, *, deck_root=None, force=False, settings=None, kp_ids=None):
+        seen.update(pptx_path=pptx_path, force=force, kp_ids=kp_ids)
+        return {"ok": True, "deck_ready": True, "plan_ready": True, "plan_source": "llm",
+                "degraded": False, "slides": 3, "est_sec": 12.0, "warnings": [],
+                "deck_id": "deck-demo"}
+
+    monkeypatch.setattr(materialize, "prepare_unit", fake_prepare)
+    out = deps.prepare_unit({"pptx_path": str(pptx), "kp_ids": '["cn:a", "k12:b"]',
+                             "title": "映射单元", "slides": 3, "est_sec": 12.0})
+
+    assert seen["pptx_path"] == pptx
+    assert seen["kp_ids"] == ["cn:a", "k12:b"]
+    assert out["ok"] is True and out["deck_id"] == "deck-demo"

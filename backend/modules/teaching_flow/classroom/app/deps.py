@@ -18,6 +18,7 @@ import dataclasses
 import hashlib
 import importlib
 import inspect
+import json
 import logging
 import os
 import re
@@ -402,7 +403,8 @@ def prepare_unit(unit_row: dict) -> dict:
         empty["warnings"] = [_shorten_paths(f"课件文件不存在：{pptx or '（空路径）'}")]
         return empty
     values = {"_default": pptx, "pptx_path": pptx, "pptx": pptx,
-              "unit_row": unit_row, "row": unit_row}
+              "unit_row": unit_row, "row": unit_row,
+              "kp_ids": _unit_kp_ids(unit_row)}
     try:
         result = _obj_fields(_adapt_call(fn, values))
     except Exception as e:
@@ -435,6 +437,24 @@ def prepare_unit(unit_row: dict) -> dict:
         est_sec = est_sec or fallback_sec
     out["slides"] = int(slides or 0)
     out["est_sec"] = round(float(est_sec or 0.0), 1)
+    return out
+
+
+def _unit_kp_ids(unit_row: dict) -> list[str]:
+    """课程单元行里的 kp_ids（JSON 文本或列表）→ 去重后的非空 id 列表。"""
+    raw = (unit_row or {}).get("kp_ids")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = [x for x in raw.split(",") if x.strip()]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in raw:
+        kp = str(item or "").strip()
+        if kp and kp not in out:
+            out.append(kp)
     return out
 
 

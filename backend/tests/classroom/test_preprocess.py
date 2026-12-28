@@ -73,7 +73,8 @@ def _stub_plan_llm(monkeypatch, *, gate: asyncio.Event | None = None,
     gate 用来把作业卡在备课这一格上（测单飞）；boom 用来模拟模型挂掉（测失败记录）。
     进度回调照 plan_llm 的真实顺序调，好让 _progress 那条断言有意义。
     """
-    async def fake(deck, llm, *, slides=None, on_progress=None, char_warn=250):
+    async def fake(deck, llm, *, slides=None, on_progress=None, char_warn=250,
+                   kp_ids=None):
         todo = [s for s in deck.slides if slides is None or s.index in slides]
         for n, s in enumerate(todo, 1):
             if on_progress:
@@ -82,7 +83,7 @@ def _stub_plan_llm(monkeypatch, *, gate: asyncio.Event | None = None,
             await gate.wait()
         if boom:
             raise RuntimeError("模型挂了")
-        return script_gen.plan_rule(deck, slides=slides)
+        return script_gen.plan_rule(deck, slides=slides, kp_ids=kp_ids)
 
     monkeypatch.setattr(script_gen, "plan_llm", fake)
 

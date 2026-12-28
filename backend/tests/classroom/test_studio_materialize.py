@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -85,6 +86,44 @@ def test_prepare_unit_writes_deck_and_rule_plan(tmp_path, decks) -> None:
     assert res["slides"] == 3
     assert res["est_sec"] > 0, "规则兜底也要讲得出时长（按讲稿字数估）"
     assert any("规则兜底" in w for w in res["warnings"]), res["warnings"]
+
+
+def test_new_plan_uses_unit_kp_ids_not_page_derived_labels(tmp_path, decks) -> None:
+    """K2：课程单元有权威映射时，新 plan.json 的每个讲解单元都用真实知识点 id。"""
+    src = _pptx(tmp_path / "第1单元-运动的描述.pptx", slides=3)
+    mapped = ["k12:physics_bx1_rjb_skl21", "cn:cnp_h001"]
+
+    res = materialize.prepare_unit(src, deck_root=decks, settings=_keyless_settings(),
+                                   kp_ids=mapped)
+
+    assert res["ok"] is True, res["warnings"]
+    plan_path = decks / res["deck_id"] / "plan.json"
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    assert plan["units"]
+    assert all(u["kp"] == mapped for u in plan["units"]), plan["units"]
+    assert not any(kp.startswith("P") for u in plan["units"] for kp in u["kp"])
+
+
+def test_cached_plan_syncs_kp_ids_without_rewriting_speech(tmp_path, decks) -> None:
+    """旧入口先备好的缓存计划：传入课程映射时只同步 kp，正文不变、不重跑备课。"""
+    src = _pptx(tmp_path / "第1单元-运动的描述.pptx", slides=2)
+    first = materialize.prepare_unit(src, deck_root=decks, settings=_keyless_settings())
+    assert first["ok"] is True, first["warnings"]
+    plan_path = decks / first["deck_id"] / "plan.json"
+    before = json.loads(plan_path.read_text(encoding="utf-8"))
+    assert before["units"]
+    assert all(u["kp"][0].startswith("P") for u in before["units"])
+
+    mapped = ["cn:cnp_h001", "cn:cnp_h002"]
+    second = materialize.prepare_unit(src, deck_root=decks, settings=_keyless_settings(),
+                                      kp_ids=mapped)
+
+    assert second["ok"] is True, second["warnings"]
+    after = json.loads(plan_path.read_text(encoding="utf-8"))
+    assert all(u["kp"] == mapped for u in after["units"])
+    assert [u["text"] for u in after["units"]] == [u["text"] for u in before["units"]]
+    assert [u["anchors"] for u in after["units"]] == [u["anchors"] for u in before["units"]]
+    assert any("同步为课程映射" in w for w in second["warnings"]), second["warnings"]
 
 
 def test_second_call_reuses_and_never_parses(tmp_path, decks, monkeypatch) -> None:
