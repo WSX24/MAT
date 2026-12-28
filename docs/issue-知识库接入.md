@@ -1,5 +1,9 @@
 # [功能] 知识库：交接三条线分工调整 + 接入新任务
 
+> [!NOTE]
+> **已归档的早期整理稿，仅作历史参考，不再作为分工或验收依据。**
+> 当前路线图与分工以 GitHub [Epic #3](https://github.com/WSX24/MAT/issues/3) 及其子 Issue 为准；数据口径见 [知识库构建报告](../reports/kb_build.md)。下文的 schema v7、阶段数字与任务范围均可能已过时。
+
 > 按 `issue-template-guide.md` 的模板写，可直接粘贴进 GitHub Issue。
 > 基准是 #3「用户系统-教师-助教」（= `docs/issue-个性化学习闭环.md`）。
 > 分支名里的 `<编号>` 填这个 Issue 建好后的编号。
