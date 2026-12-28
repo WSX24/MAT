@@ -28,6 +28,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from backend.modules.teaching_flow.classroom.deck.ops import DeckOp, validate_ops, check_ops_in_range, check_ops_text
 from backend.modules.teaching_flow.classroom.deck.schema import KIND_PICTURE, KIND_TABLE, ROLE_DECOR, ROLE_TITLE, DeckDoc, SlideDoc
@@ -243,15 +244,21 @@ def _text_blocks(s: SlideDoc) -> list[tuple[str, str, float]]:
 
 
 def plan_rule(deck: DeckDoc, *, max_chars: int = MAX_CHARS,
-              slides: list[int] | None = None) -> LessonPlan:
+              slides: list[int] | None = None,
+              kp_ids: Any = None) -> LessonPlan:
     """把课件文字按长度约束切成讲解单元。
 
     **这是兜底，不是正式方案**：正文基本等于照读课件。
     它的价值是"没有模型也能跑通全链路"，以及给 LLM 规划提供对照基线。
+
+    kp_ids 非空时是课程的权威知识点映射（`units.kp_ids`）：本课所有讲解单元
+    都挂这组真实知识点 id。未传或为空时保留旧的页号派生标签，兼容没有映射的
+    存量课件与直接上传的原始 PPT。
     """
     plan = LessonPlan(deck_id=deck.deck_id, source="rule",
                       created_at=datetime.now().isoformat(timespec="seconds"))
     plan.session_goals = _goals_from_deck(deck)
+    lesson_kps = normalize_kp_ids(kp_ids)
     for s in deck.slides:
         if slides is not None and s.index not in slides:
             continue
@@ -279,7 +286,7 @@ def plan_rule(deck: DeckDoc, *, max_chars: int = MAX_CHARS,
                        for bid, btext, _ in group]
             plan.units.append(PlanUnit(
                 slide=s.index, text=text, anchors=anchors, ops=ops,
-                kp=_kp_for(s, gi),
+                kp=_kp_for(s, gi, lesson_kps),
                 must_teach=True,
                 is_page_end=(gi == len(groups) - 1),
                 note="规则兜底（照读课件）",
@@ -355,8 +362,35 @@ def _group_blocks(blocks: list[tuple[str, str, float]], *, max_chars: int) -> li
     return groups
 
 
-def _kp_for(s: SlideDoc, gi: int) -> list[str]:
-    """页级知识点 id。真实课件没有 kp 字段，用 页号 + 标题片段 派生，稳定可复现。"""
+def normalize_kp_ids(kp_ids: Any) -> list[str]:
+    """把单元的 kp_ids（JSON 字符串 / 列表 / 逗号串）规整成去重后的 id 列表。
+
+    这里只做形状归一，不查库；存在的 id 由 K1 的写入/校验和 K0 的读取保证。
+    """
+    if isinstance(kp_ids, str):
+        try:
+            kp_ids = json.loads(kp_ids)
+        except ValueError:
+            kp_ids = [x for x in kp_ids.split(",") if x.strip()]
+    if not isinstance(kp_ids, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in kp_ids:
+        kp = str(item or "").strip()
+        if kp and kp not in out:
+            out.append(kp)
+    return out
+
+
+def _kp_for(s: SlideDoc, gi: int, kp_ids: Any = None) -> list[str]:
+    """本单元挂的知识点 id。
+
+    有课程权威映射时全部使用真实 id；没有映射的旧课件 / 原始上传 PPT 才退回
+    页号 + 标题片段派生（稳定可复现）。新生成的映射计划不应再出现后一种标签。
+    """
+    mapped = normalize_kp_ids(kp_ids)
+    if mapped:
+        return list(mapped)
     slug = re.sub(r"[^\w\u4e00-\u9fff]+", "", (s.title or ""))[:12]
     return [f"P{s.index + 1:02d}" + (f"-{slug}" if slug else "") + (f"-{gi + 1}" if gi else "")]
 
@@ -535,15 +569,20 @@ def _fallback_anchor(s: SlideDoc) -> str:
     return ids[0] if ids else ""
 
 
-def parse_units_json(raw: str, s: SlideDoc, deck: DeckDoc) -> tuple[list[PlanUnit], list[str]]:
+def parse_units_json(raw: str, s: SlideDoc, deck: DeckDoc, *,
+                     kp_ids: Any = None) -> tuple[list[PlanUnit], list[str]]:
     """把模型输出变成 PlanUnit，并把"模型说得对但写得不对"的地方修好。
 
     修而不抛：本地小模型的 JSON 一定会有瑕疵，**能修的修，修不了的报出来**，
     绝不让一条坏数据把整节课带崩（与 `machine._collect_clean` 同一个思路）。
+
+    kp_ids 非空时是权威映射（课程单元已确认的知识点）：模型输出的 kp 一律
+    不信、不覆盖，避免页号派生标签从模型侧流进新 plan.json。
     """
     from backend.modules.teaching_flow.classroom.llm import _extract_json
 
     warns: list[str] = []
+    lesson_kps = normalize_kp_ids(kp_ids)
     try:
         data = json.loads(_extract_json(raw))
     except Exception as e:
@@ -597,13 +636,14 @@ def parse_units_json(raw: str, s: SlideDoc, deck: DeckDoc) -> tuple[list[PlanUni
         for m in validate_ops(ops, valid_ids):
             warns.append(f"⚠️ 第 {s.index + 1} 页：{m}")
         ops = [o for o in ops if not validate_ops([o], valid_ids)]
-        kp = [str(k).strip() for k in (ru.get("kp") or []) if str(k).strip()][:3]
+        kp = (list(lesson_kps) if lesson_kps else
+              [str(k).strip() for k in (ru.get("kp") or []) if str(k).strip()][:3])
         out.append(PlanUnit(
             slide=s.index,
             text=text,
             anchors=anchors,
             ops=[o.to_dict() for o in ops],
-            kp=kp or _kp_for(s, i),
+            kp=kp or _kp_for(s, i, lesson_kps),
             must_teach=bool(ru.get("must_teach", True)),
             is_page_end=bool(ru.get("is_page_end", False)),
             note="LLM",
@@ -650,7 +690,8 @@ def _split_long_units(units: list[PlanUnit], char_warn: int = HARD_MAX_CHARS) ->
 
 
 async def plan_llm(deck: DeckDoc, llm, *, slides: list[int] | None = None,
-                   on_progress=None, char_warn: int = HARD_MAX_CHARS) -> LessonPlan:
+                   on_progress=None, char_warn: int = HARD_MAX_CHARS,
+                   kp_ids: Any = None) -> LessonPlan:
     """逐页让 LLM 备课。
 
     逐页而不是整份一起喂：本地小模型一次输出 42 页必然截断或跑偏；
@@ -661,6 +702,7 @@ async def plan_llm(deck: DeckDoc, llm, *, slides: list[int] | None = None,
                              if getattr(llm, "settings", None) else ""),
                       created_at=datetime.now().isoformat(timespec="seconds"))
     plan.session_goals = _goals_from_deck(deck)
+    lesson_kps = normalize_kp_ids(kp_ids)
     todo = [s for s in deck.slides if slides is None or s.index in slides]
     prev_tail = ""
     for n, s in enumerate(todo, 1):
@@ -676,13 +718,13 @@ async def plan_llm(deck: DeckDoc, llm, *, slides: list[int] | None = None,
             except Exception as e:
                 plan.warnings.append(f"❌ 第 {s.index + 1} 页：模型调用失败 {type(e).__name__}: {e}")
                 break
-            units, warns = parse_units_json(raw, s, deck)
+            units, warns = parse_units_json(raw, s, deck, kp_ids=lesson_kps)
             plan.warnings.extend(warns)
             if units:
                 break
             plan.warnings.append(f"⚠️ 第 {s.index + 1} 页第 {attempt} 次尝试无有效单元")
         if not units:      # 这一页彻底失败 → 用规则兜底，别在课堂上留一个空洞
-            fallback = plan_rule(deck, slides=[s.index])
+            fallback = plan_rule(deck, slides=[s.index], kp_ids=lesson_kps)
             units = fallback.units
             plan.warnings.append(f"⚠️ 第 {s.index + 1} 页已回退为规则兜底")
         plan.units.extend(_split_long_units(units, char_warn))

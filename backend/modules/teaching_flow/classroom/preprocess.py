@@ -209,7 +209,8 @@ async def start_job(name: str, *, action: str = "full",
                     slides: list[int] | None = None,
                     force: bool = False,
                     source_path: Path | None = None,
-                    settings=None, rule_only: bool = False) -> dict:
+                    settings=None, rule_only: bool = False,
+                    kp_ids: list[str] | None = None) -> dict:
     """开一个后台预处理作业，**立刻**返回作业快照；进度靠 get_job 轮询。
 
     为什么是 async：作业要挂在调用方的事件循环上再 create_task —— Web 层就是在循环里
@@ -233,6 +234,8 @@ async def start_job(name: str, *, action: str = "full",
       - rule_only：不碰模型，备课那段直接用 plan_rule（照读课件）。只在"连一份可用
         配置都没有"时由 bridge 传 True —— 那种情况下 plan_llm 会逐页等模型超时再回退，
         白等几十分钟换来的正是同一份规则计划。
+      - kp_ids：课程单元的权威知识点映射。非空时写进备课产出的每个讲解单元，
+        不再让模型或页号规则派生 kp；未传 / 空保持旧行为。
     """
     action = str(action or "full").strip().lower()
     slides = [int(s) for s in slides] if slides else None
@@ -269,7 +272,7 @@ async def start_job(name: str, *, action: str = "full",
     # 跑一半时被 GC 掉 —— asyncio 文档对这一点有明确警告。
     rec["task"] = asyncio.create_task(
         _run_job(rec, src=src, slides=slides, force=bool(force), settings=settings,
-                 rule_only=bool(rule_only)))
+                 rule_only=bool(rule_only), kp_ids=kp_ids))
     return _public(rec)
 
 
@@ -331,7 +334,8 @@ async def wait_job(job_id: str, *, timeout: float | None = None) -> dict | None:
 # ===========================================================================
 
 async def _run_job(rec: dict, *, src: Path | None, slides: list[int] | None,
-              force: bool = False, settings=None, rule_only: bool = False) -> None:
+              force: bool = False, settings=None, rule_only: bool = False,
+              kp_ids: list[str] | None = None) -> None:
     """作业主体。任何异常都收进 job["error"]，绝不往外冒。
 
     为什么最外层必须有 try：这是 create_task 起的后台任务，异常没人 await，
@@ -365,7 +369,8 @@ async def _run_job(rec: dict, *, src: Path | None, slides: list[int] | None,
                 from backend.modules.teaching_flow.classroom.config import load_settings
 
                 cfg = settings or load_settings()
-                plan = await _stage_plan(rec, deck, cfg, slides, rule_only=rule_only)
+                plan = await _stage_plan(rec, deck, cfg, slides, rule_only=rule_only,
+                                         kp_ids=kp_ids)
                 await _stage_routes(rec, plan, deck, cfg, rule_only=rule_only)
         rec["stage"], rec["status"] = "done", "done"
         rec["progress"]["label"] = "完成"
@@ -419,7 +424,7 @@ async def _stage_load(rec: dict, deck_id: str):
 
 
 async def _stage_plan(rec: dict, deck, settings, slides: list[int] | None, *,
-                     rule_only: bool = False):
+                     rule_only: bool = False, kp_ids: list[str] | None = None):
     """备课：逐页调模型（plan_llm 自己会做"这一页失败了用规则兜底"）。
 
     rule_only=True 时整段不碰模型，直接 plan_rule —— 这就是直连入口
@@ -432,7 +437,7 @@ async def _stage_plan(rec: dict, deck, settings, slides: list[int] | None, *,
     if rule_only:
         _enter(rec, "plan", "规则兜底备课（照读课件，不调模型）")
         # 纯本地 CPU 活，但 42 页也要几秒 —— 同步跑会把轮询请求一起堵住。
-        plan = await asyncio.to_thread(plan_rule, deck, slides=slides)
+        plan = await asyncio.to_thread(plan_rule, deck, slides=slides, kp_ids=kp_ids)
         _log(rec, f"规则兜底：{len(plan.units)} 个单元（照读课件，未调模型）")
     else:
         from backend.modules.teaching_flow.classroom.llm import LLM
@@ -445,7 +450,8 @@ async def _stage_plan(rec: dict, deck, settings, slides: list[int] | None, *,
             _log(rec, f"第 {done}/{total} 页 {slide.title or '（无标题）'}")
 
         try:
-            plan = await plan_llm(deck, llm, slides=slides, on_progress=_on_progress)
+            plan = await plan_llm(deck, llm, slides=slides, on_progress=_on_progress,
+                                  kp_ids=kp_ids)
         finally:
             # This stage owns its client; close it before bridge's asyncio.run
             # tears down the temporary loop. Stateless test adapters own no pool.

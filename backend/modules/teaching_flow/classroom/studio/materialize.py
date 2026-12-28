@@ -39,7 +39,8 @@ CHARS_PER_SEC = 5.0
 
 
 def prepare_unit(pptx_path: Path, *, deck_root: Path | None = None,
-                 force: bool = False, settings=None) -> dict:
+                 force: bool = False, settings=None,
+                 kp_ids: list[str] | None = None) -> dict:
     """把一份 pptx 备成能上课的课（解析 + 备课 + 落盘），**绝不抛异常**。
 
     返回 {ok, deck_id, deck_ready, plan_ready, plan_source, degraded,
@@ -51,6 +52,11 @@ def prepare_unit(pptx_path: Path, *, deck_root: Path | None = None,
     deck_root 与 settings 是给测试与"导入沙箱"留的钩子（W1 常规调用不传）：
       - deck_root：产物落点临时改到别处，**退出一定还原**（见 _deck_root）
       - settings：这一次用哪份模型配置；None = 照仓库根 .env（bridge 的老口径）
+
+    kp_ids 是课程单元已确认的权威知识点 id（`units.kp_ids`）：
+      - 新建计划时一路传给 `plan_llm` / `plan_rule`，每个讲解单元都写这组 id；
+      - 已有计划命中缓存时只同步 units[*].kp 元数据，正文 / 锚点 / 操作 / 路线不动；
+      - 不传或为空时保持原行为（旧课件仍可用页号派生标签）。
     """
     out = _blank()
     try:
@@ -70,14 +76,18 @@ def prepare_unit(pptx_path: Path, *, deck_root: Path | None = None,
             base = deck_store.deck_dir(deck_id)
             state = _state(base)
             if not force and state["deck_ready"] and state["plan_ready"]:
+                synced = _sync_plan_kp_ids(base / "plan.json", kp_ids)
                 _fill(out, state)
                 out["ok"] = True
                 out["warnings"].append(
                     f"已有 deck.json + plan.json（{state['slides']} 页 / {state['units']} 个单元）"
                     "，直接复用，没有重新解析")
+                if synced:
+                    out["warnings"].append(f"已把 {synced} 个讲解单元的知识点同步为课程映射")
                 return out
 
-            res = bridge.preprocess_pptx_sync(path, action="full", settings=settings)
+            res = bridge.preprocess_pptx_sync(path, action="full", settings=settings,
+                                              kp_ids=kp_ids)
             for line in (res.get("error"), res.get("note")):
                 if line:
                     out["warnings"].append(str(line))
@@ -142,6 +152,34 @@ def _state(base: Path) -> dict:
             state["est_sec"] = round(sum(_unit_sec(u) for u in units
                                          if isinstance(u, dict)), 1)
     return state
+
+
+def _sync_plan_kp_ids(plan_path: Path, kp_ids) -> int:
+    """把课程权威知识点同步到一份已存在的 plan.json，只改 units[*].kp。
+
+    为什么缓存命中也要做：计划可能由没带 kp 上下文的旧入口先生成（例如 flow 的
+    课堂备课预跑）。重跑模型只为换几个标签既慢又花钱；正文 / 锚点 / 操作 / 路线
+    都与 kp 无关，直接在原 JSON 上更新标签即可。没有传入映射时绝不触碰旧文件。
+    返回实际改动的讲解单元数；文件读不动按 0 处理，交给原有复用 / 失败流程。
+    """
+    from backend.modules.teaching_flow.classroom.script_gen import normalize_kp_ids
+
+    mapped = normalize_kp_ids(kp_ids)
+    if not mapped:
+        return 0
+    data = _read_json(plan_path)
+    if not isinstance(data, dict) or not isinstance(data.get("units"), list):
+        return 0
+    changed = 0
+    for unit in data["units"]:
+        if not isinstance(unit, dict):
+            continue
+        if unit.get("kp") != mapped:
+            unit["kp"] = list(mapped)
+            changed += 1
+    if changed:
+        plan_path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    return changed
 
 
 def _read_json(path: Path):

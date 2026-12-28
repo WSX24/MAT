@@ -169,3 +169,181 @@ CREATE INDEX IF NOT EXISTS idx_sessions_resume ON sessions(profile_id, unit_id, 
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_generations_status ON generations(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_unit_ppt_jobs_course ON unit_ppt_jobs(course_id, status, created_at);
+
+-- ===========================================================================
+-- 版本 5：助教 Agent / 学情层（13 张表）
+-- 从 feature/assistant-agent (ab7bd33) 迁移而来。口径同前：全 IF NOT EXISTS。
+-- ===========================================================================
+
+CREATE TABLE IF NOT EXISTS questions (
+    id            TEXT PRIMARY KEY,
+    unit_id       TEXT,
+    course_id     TEXT,
+    type          TEXT,        -- choice | fill | judge | short | calc
+    stem          TEXT,
+    options       TEXT,        -- JSON [{"key":"A","text":"..."}]
+    answer        TEXT,        -- 参考答案原文（主观题）
+    answer_key    TEXT,        -- 客观题：'A' | '对' | 填空文本
+    intent        TEXT,        -- 这题考什么（供伪问题反向匹配）
+    rubric        TEXT,        -- JSON 要点表
+    step_model    TEXT,        -- JSON 步骤模型（calc/proof）
+    kp            TEXT,        -- JSON 快照；真源是 kp_nodes
+    difficulty    TEXT,        -- easy | medium | hard
+    score         REAL,
+    source        TEXT,
+    status        TEXT,        -- draft | pending_review | available | retired
+    quality_flag  TEXT,        -- ok | suspect（助教唯一可写字段）
+    quality_note  TEXT,
+    gen_meta      TEXT,        -- JSON {model,params,seed,job_id}
+    approved_by   TEXT,
+    approved_at   TEXT,
+    created_at    TEXT
+);
+CREATE TABLE IF NOT EXISTS kp_nodes (
+    id          TEXT PRIMARY KEY,
+    course_id   TEXT,
+    unit_id     TEXT,
+    name        TEXT,
+    aliases     TEXT,
+    kind        TEXT,
+    difficulty  TEXT,
+    order_index INTEGER
+);
+CREATE TABLE IF NOT EXISTS kp_edges (
+    src_kp TEXT,
+    dst_kp TEXT,
+    kind   TEXT,                   -- prerequisite | part_of | related
+    PRIMARY KEY (src_kp, dst_kp, kind)
+);
+CREATE TABLE IF NOT EXISTS assignments (
+    id           TEXT PRIMARY KEY,
+    profile_id   TEXT,
+    unit_id      TEXT,
+    title        TEXT,
+    question_ids TEXT,             -- JSON 顺序数组
+    status       TEXT,             -- open | submitted | graded
+    created_at   TEXT,
+    due_at       TEXT
+);
+CREATE TABLE IF NOT EXISTS submissions (
+    id            TEXT PRIMARY KEY,
+    assignment_id TEXT,
+    profile_id    TEXT,
+    question_id   TEXT,
+    answer        TEXT,
+    score         REAL,
+    max_score     REAL,
+    verdict       TEXT,            -- correct | partial | wrong | suspect
+    point_hits    TEXT,            -- JSON 逐要点判定
+    step_align    TEXT,            -- JSON 逐步对齐
+    verifier      TEXT,            -- JSON 校验结论
+    graded_by     TEXT,            -- auto | llm
+    degraded      INTEGER,
+    regrade_of    TEXT,            -- 上一次判分的 submission_id
+    graded_at     TEXT
+);
+CREATE TABLE IF NOT EXISTS mistakes (
+    profile_id     TEXT,
+    question_id    TEXT,
+    unit_id        TEXT,
+    kp             TEXT,           -- JSON 快照
+    wrong_times    INTEGER,
+    evidence_count INTEGER,
+    last_wrong_at  TEXT,
+    status         TEXT,           -- open | reviewing | mastered
+    PRIMARY KEY (profile_id, question_id)
+);
+CREATE TABLE IF NOT EXISTS weak_points (
+    profile_id TEXT,
+    kp         TEXT,
+    attempts   INTEGER,
+    wrong      INTEGER,
+    p_mastery  REAL,               -- BKT 后验
+    alpha      REAL,
+    beta       REAL,
+    score_rate REAL,
+    level      TEXT,               -- weak | normal | strong
+    updated_at TEXT,
+    PRIMARY KEY (profile_id, kp)
+);
+CREATE TABLE IF NOT EXISTS reports (
+    id         TEXT PRIMARY KEY,
+    scope      TEXT,               -- personal
+    profile_id TEXT,
+    course_id  TEXT,
+    period     TEXT,               -- 'W03' | '2026-W47'
+    week_start TEXT,
+    week_end   TEXT,
+    payload    TEXT,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS qa_sessions (
+    id              TEXT PRIMARY KEY,
+    profile_id      TEXT,
+    unit_id         TEXT,
+    level           TEXT,          -- basic | advanced
+    strategy_policy TEXT,          -- auto | fixed:<strategy>
+    created_at      TEXT,
+    updated_at      TEXT
+);
+CREATE TABLE IF NOT EXISTS qa_turns (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    qa_id      TEXT,
+    ts         TEXT,
+    role       TEXT,               -- student | assistant
+    text       TEXT,
+    reasoning  TEXT,
+    strategy   TEXT,
+    citations  TEXT,
+    leak_guard TEXT,
+    refs       TEXT,
+    kind       TEXT
+);
+CREATE TABLE IF NOT EXISTS pedagogy_experiences (
+    id             TEXT PRIMARY KEY,
+    scope          TEXT,           -- global | course | kp
+    course_id      TEXT,
+    kp             TEXT,
+    situation      TEXT,
+    strategy       TEXT,
+    outcome_delta  REAL,
+    evidence_count INTEGER,
+    source_qa_id   TEXT,
+    created_at     TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_traces (
+    id          TEXT PRIMARY KEY,
+    ts          TEXT,
+    profile_id  TEXT,
+    mode        TEXT,              -- grader | tutor
+    goal_type   TEXT,
+    goal_text   TEXT,
+    steps       TEXT,              -- JSON [{reason,tool,args_digest,result_digest}]
+    outcome     TEXT,              -- done | escalate | partial
+    budget_used INTEGER,
+    budget_max  INTEGER
+);
+CREATE TABLE IF NOT EXISTS verifier_runs (
+    id           TEXT PRIMARY KEY,
+    trace_id     TEXT,
+    subject_kind TEXT,             -- submission | assignment | mistake | report
+    subject_id   TEXT,
+    verifier     TEXT,
+    ok           INTEGER,
+    why          TEXT,
+    payload      TEXT,
+    ts           TEXT
+);
+
+-- 版本 5 的索引
+CREATE INDEX IF NOT EXISTS idx_assignments_profile ON assignments(profile_id, unit_id, status);
+CREATE INDEX IF NOT EXISTS idx_kp_edges_dst ON kp_edges(dst_kp, kind);
+CREATE INDEX IF NOT EXISTS idx_kp_nodes_course ON kp_nodes(course_id, kind);
+CREATE INDEX IF NOT EXISTS idx_mistakes_profile ON mistakes(profile_id, status);
+CREATE INDEX IF NOT EXISTS idx_qa_turns_qa ON qa_turns(qa_id, id);
+CREATE INDEX IF NOT EXISTS idx_questions_kp ON questions(unit_id, kp);
+CREATE INDEX IF NOT EXISTS idx_questions_unit ON questions(unit_id, status, quality_flag);
+CREATE INDEX IF NOT EXISTS idx_submissions_assignment ON submissions(assignment_id, question_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_profile ON submissions(profile_id, graded_at);
+CREATE INDEX IF NOT EXISTS idx_verifier_runs_subject ON verifier_runs(subject_kind, subject_id);
+CREATE INDEX IF NOT EXISTS idx_weak_points_profile ON weak_points(profile_id, level);

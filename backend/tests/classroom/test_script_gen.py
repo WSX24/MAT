@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -28,6 +29,7 @@ from backend.modules.teaching_flow.classroom.script_gen import (  # noqa: E402
     build_lesson_script,
     measure_plan,
     plan_markers,
+    plan_llm,
     plan_rule,
     parse_units_json,
     prompt_slide,
@@ -67,6 +69,47 @@ def test_rule_plan_respects_length_and_anchors() -> None:
                 f"第 {s.index + 1} 页的页尾标记不对"
     print(f"[G1] 规则兜底：{cov['units']} 个单元 · 锚点命中 {cov['anchor_hit_rate'] * 100:.0f}%"
           f" · 段落级 {cov['para_level_anchors']} · 最长单元 {cov['longest_unit_sec']:.1f}s")
+
+
+def test_rule_plan_uses_unit_kp_ids_for_every_unit() -> None:
+    """K2：有课程单元的权威映射时，规则计划每个讲解单元都挂真实知识点 id。"""
+    deck = make_deck()
+    mapped = ["cn:cnm_h219", "k12:math_xzxbx2_rjb_cpt36"]
+    plan = plan_rule(deck, kp_ids='["cn:cnm_h219","k12:math_xzxbx2_rjb_cpt36","cn:cnm_h219"]')
+    assert plan.units
+    assert all(u.kp == mapped for u in plan.units)
+    assert not any(kp.startswith("P") for u in plan.units for kp in u.kp)
+    plan.units[0].kp.append("cn:other")
+    assert plan.units[1].kp == mapped, "每个单元应持有独立的 kp 列表，不能共享可变引用"
+
+
+def test_rule_plan_without_mapping_keeps_legacy_page_derived_kp() -> None:
+    """没有课程映射的旧课件 / 原始 PPT：继续使用页号派生标签，不伪造 cn/k12 id。"""
+    deck = make_deck()
+    for mapped in (None, []):
+        plan = plan_rule(deck, kp_ids=mapped)
+        assert plan.units
+        assert all(len(u.kp) == 1 and u.kp[0].startswith("P") for u in plan.units)
+
+
+def test_plan_llm_authoritative_kp_overrides_model_output() -> None:
+    """模型擅自在 kp 里写页号 / slug 时，有单元映射就以映射为准。"""
+    deck = make_deck()
+    mapped = ["cn:cnm_h217", "cn:cnm_h219"]
+    replied = json.dumps({"units": [{
+        "text": "先看这一页的核心内容，导数几何意义就是割线斜率趋近切线斜率。",
+        "anchors": ["s01-sh01"],
+        "kp": ["P01-模型自己编的"],
+    }]}, ensure_ascii=False)
+
+    class FakeLLM:
+        async def chat(self, messages, **kwargs):
+            return replied
+
+    plan = asyncio.run(plan_llm(deck, FakeLLM(), kp_ids=mapped))
+    assert plan.units
+    assert all(u.kp == mapped for u in plan.units)
+    assert all("模型自己编的" not in kp for u in plan.units for kp in u.kp)
 
 
 def test_ops_at_sentence_stay_in_range() -> None:

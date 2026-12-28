@@ -1,0 +1,79 @@
+{
+  "_purpose": "K3 存量迁移映射。unit_map 写 units.kp_ids；deck_defaults/rules 迁移旧 plan.json 的英文 slug。所有 id 必须存在于 kp_nodes。",
+  "_curation_note": "语文库目前主要到课文级，《祝福》两个单元只能映射到 cn:cnc_h057，不能据此声称已有“人物形象/环境描写”细粒度知识点。",
+  "unit_map": {
+    "c114f610a904": ["cn:cnm_h215", "cn:cnm_h216", "cn:cnm_h217", "cn:cnm_h219", "k12:math_xzxbx2_rjb_cpt36"],
+    "ade2eab4a592": ["cn:cnm_h165", "cn:cnm_h219", "cn:cnm_h220", "k12:math_xzxbx1_rjb_skl5", "k12:math_xzxbx2_rjb_cpt36"],
+    "ea83afa2715c": ["cn:cnm_h217", "cn:cnm_h219", "cn:cnm_h220", "k12:math_xzxbx2_rjb_cpt36"],
+    "4292b1dc8c22": ["cn:cnm_h220", "cn:cnm_h221", "cn:cnm_h222", "cn:cnm_h223"],
+    "e7b02def872e": ["cn:cnm_h217", "cn:cnm_h219", "cn:cnm_h220"],
+    "9d544d4d7f2e": ["cn:cnm_h220", "cn:cnm_h221", "cn:cnm_h222", "cn:cnm_h223"],
+    "77646d5dfcbf": ["k12:biology_bx1_rjb_skl21", "k12:biology_7a_rjb_skl24", "k12:biology_bx1_rjb_skl33", "k12:biology_xzxbx1_rjb_skl34"],
+    "f15850d4a974": ["cn:cnb_h029", "cn:cnb_h030", "k12:biology_7a_rjb_cpt132", "k12:biology_7a_rjb_cpt142", "k12:biology_7a_rjb_skl22"],
+    "3cd9cf7a2cda": ["cn:cnc_h057"],
+    "75d9ff6fed50": ["cn:cnc_h057"]
+  },
+  "deck_defaults": {
+    "第1单元_导数的几何意义_从割线到切线": "cn:cnm_h219",
+    "第2单元_切线斜率与导数值的对应关系": "cn:cnm_h219",
+    "第1单元_单一变量对照实验的设计思路与实验结论的规范表述": "k12:biology_bx1_rjb_skl21",
+    "第2单元_三个经典光合作用实验的原理_步骤与结论": "cn:cnb_h029",
+    "第1单元_情节梳理与祥林嫂人物形象_人物形象类答题模板": "cn:cnc_h057"
+  },
+  "rules": {
+    "第1单元_导数的几何意义_从割线到切线": [
+      {"contains": "average-rate", "kp": "cn:cnm_h215"},
+      {"contains": "secant-slope", "kp": "cn:cnm_h215"},
+      {"contains": "secant-line", "kp": "cn:cnm_h215"},
+      {"contains": "limit-process", "kp": "cn:cnm_h216"},
+      {"contains": "limit-concept", "kp": "cn:cnm_h216"},
+      {"contains": "secant-tangent", "kp": "cn:cnm_h216"},
+      {"contains": "secant-to-tangent", "kp": "cn:cnm_h216"},
+      {"contains": "secant-vs-tangent", "kp": "cn:cnm_h216"},
+      {"contains": "tangent-equation", "kp": "cn:cnm_h220"},
+      {"contains": "tangent-slope-formula", "kp": "cn:cnm_h220"},
+      {"contains": "slope-at-point", "kp": "cn:cnm_h220"},
+      {"contains": "derivative-sign", "kp": "cn:cnm_h224"},
+      {"contains": "sign-of-derivative", "kp": "cn:cnm_h224"},
+      {"contains": "sign-slope", "kp": "cn:cnm_h224"},
+      {"contains": "monotonicity-preview", "kp": "cn:cnm_h224"}
+    ],
+    "第2单元_切线斜率与导数值的对应关系": [
+      {"contains": "inclination-angle", "kp": "cn:cnm_h165"},
+      {"contains": "angle-range", "kp": "cn:cnm_h165"},
+      {"contains": "k-tan-alpha", "kp": "cn:cnm_h165"},
+      {"contains": "k-to-alpha", "kp": "cn:cnm_h165"},
+      {"contains": "slope-angle", "kp": "cn:cnm_h165"},
+      {"contains": "vertical-tangent", "kp": "cn:cnm_h165"},
+      {"contains": "parallel-slope", "kp": "k12:math_xzxbx1_rjb_cpt33"},
+      {"contains": "log-derivative", "kp": "cn:cnm_h221"},
+      {"contains": "derivative-chain", "kp": "cn:cnm_h223"},
+      {"contains": "point-on", "kp": "cn:cnm_h220"},
+      {"contains": "point-on-curve", "kp": "cn:cnm_h220"},
+      {"contains": "derivative-substitution", "kp": "cn:cnm_h217"},
+      {"contains": "f-x0-vs-fprime", "kp": "cn:cnm_h217"},
+      {"contains": "derivative-practice", "kp": "cn:cnm_h217"}
+    ],
+    "第1单元_单一变量对照实验的设计思路与实验结论的规范表述": [
+      {"contains": "conclusion", "kp": "k12:biology_xzxbx1_rjb_skl34"},
+      {"contains": "write-conclusion", "kp": "k12:biology_xzxbx1_rjb_skl34"},
+      {"contains": "writing", "kp": "k12:biology_xzxbx1_rjb_skl34"},
+      {"contains": "three-step", "kp": "k12:biology_xzxbx1_rjb_skl34"}
+    ],
+    "第2单元_三个经典光合作用实验的原理_步骤与结论": [
+      {"contains": "co2", "kp": "k12:biology_7a_rjb_cpt142"},
+      {"contains": "starch-hide-find", "kp": "k12:biology_7a_rjb_cpt132"},
+      {"contains": "iodine", "kp": "k12:biology_7a_rjb_skl22"},
+      {"contains": "decolor", "kp": "k12:biology_7a_rjb_skl22"},
+      {"contains": "dark-treatment", "kp": "k12:biology_7a_rjb_skl22"},
+      {"contains": "single-variable", "kp": "k12:biology_7a_rjb_skl24"},
+      {"contains": "variable-control", "kp": "k12:biology_7a_rjb_skl24"},
+      {"contains": "find-variable", "kp": "k12:biology_7a_rjb_skl24"},
+      {"contains": "variable-rule", "kp": "k12:biology_7a_rjb_skl24"},
+      {"contains": "conclusion", "kp": "k12:biology_xzxbx1_rjb_skl34"},
+      {"contains": "writing", "kp": "k12:biology_xzxbx1_rjb_skl34"},
+      {"contains": "three-step", "kp": "k12:biology_xzxbx1_rjb_skl34"}
+    ],
+    "第1单元_情节梳理与祥林嫂人物形象_人物形象类答题模板": []
+  }
+}

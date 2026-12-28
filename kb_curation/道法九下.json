@@ -1,0 +1,87 @@
+{
+  "_status": "结构已核实：3 单元 6 课，与部编版《道德与法治》九年级下册目录一致。definition 与 importance_level 待补（须取教材原句与课标条目，勿编）。",
+  "_missing": "底座 cn-taxonomy v2026.11.27 缺《道德与法治》九年级下册（有九上 21 个知识点，九下 0 个）。本文件补齐这一册的骨架。",
+  "source": "部编版（人教版）《道德与法治》九年级下册 —— 教材目录",
+  "subject_family": "humanities",
+  "node_type": "concept",
+  "nodes": [
+    {
+      "id": "u1",
+      "name": "第一单元 我们共同的世界",
+      "definition": "",
+      "source_ref": "教材：九下 第一单元",
+      "order_index": 9000
+    },
+    {
+      "id": "l1",
+      "name": "第1课 同住地球村",
+      "definition": "",
+      "source_ref": "教材：九下 第一单元 第1课",
+      "order_index": 9001
+    },
+    {
+      "id": "l2",
+      "name": "第2课 构建人类命运共同体",
+      "definition": "",
+      "source_ref": "教材：九下 第一单元 第2课",
+      "order_index": 9002
+    },
+    {
+      "id": "u2",
+      "name": "第二单元 世界舞台上的中国",
+      "definition": "",
+      "source_ref": "教材：九下 第二单元",
+      "order_index": 9003
+    },
+    {
+      "id": "l3",
+      "name": "第3课 与世界深度互动",
+      "definition": "",
+      "source_ref": "教材：九下 第二单元 第3课",
+      "order_index": 9004
+    },
+    {
+      "id": "l4",
+      "name": "第4课 中国的机遇与挑战",
+      "definition": "",
+      "source_ref": "教材：九下 第二单元 第4课",
+      "order_index": 9005
+    },
+    {
+      "id": "u3",
+      "name": "第三单元 走向未来的少年",
+      "definition": "",
+      "source_ref": "教材：九下 第三单元",
+      "order_index": 9006
+    },
+    {
+      "id": "l5",
+      "name": "第5课 少年的担当",
+      "definition": "",
+      "source_ref": "教材：九下 第三单元 第5课",
+      "order_index": 9007
+    },
+    {
+      "id": "l6",
+      "name": "第6课 从这里出发",
+      "definition": "",
+      "source_ref": "教材：九下 第三单元 第6课",
+      "order_index": 9008
+    }
+  ],
+  "edges": [
+    { "src": "l1", "dst": "u1", "kind": "part_of", "strength": "hard", "source_ref": "教材目录" },
+    { "src": "l2", "dst": "u1", "kind": "part_of", "strength": "hard", "source_ref": "教材目录" },
+    { "src": "l3", "dst": "u2", "kind": "part_of", "strength": "hard", "source_ref": "教材目录" },
+    { "src": "l4", "dst": "u2", "kind": "part_of", "strength": "hard", "source_ref": "教材目录" },
+    { "src": "l5", "dst": "u3", "kind": "part_of", "strength": "hard", "source_ref": "教材目录" },
+    { "src": "l6", "dst": "u3", "kind": "part_of", "strength": "hard", "source_ref": "教材目录" },
+
+    { "src": "l1", "dst": "l2", "kind": "prerequisite", "strength": "hard", "source_ref": "教材目录顺序" },
+    { "src": "l3", "dst": "l4", "kind": "prerequisite", "strength": "hard", "source_ref": "教材目录顺序" },
+    { "src": "l5", "dst": "l6", "kind": "prerequisite", "strength": "hard", "source_ref": "教材目录顺序" },
+
+    { "src": "u1", "dst": "u2", "kind": "prerequisite", "strength": "hard", "source_ref": "教材目录顺序" },
+    { "src": "u2", "dst": "u3", "kind": "prerequisite", "strength": "hard", "source_ref": "教材目录顺序" }
+  ]
+}

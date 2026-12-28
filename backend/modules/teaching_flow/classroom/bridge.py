@@ -207,7 +207,7 @@ def _logged_stages(snap: dict) -> list[str]:
 
 
 async def preprocess_pptx(src, *, action: str = "full", settings=None, log=None,
-                          timeout=None) -> dict:
+                          timeout=None, kp_ids: list[str] | None = None) -> dict:
     """把 src（任意路径的 .pptx）跑成 decks/<deck_id>/{deck.json,plan.json}。
 
     返回 {ok, deck_id, source, action, error, stages, stats, degraded, note}，
@@ -215,6 +215,7 @@ async def preprocess_pptx(src, *, action: str = "full", settings=None, log=None,
 
     action 与 preprocess.start_job 同义：full 全链 / ingest 只解析 / plan 只备课 /
     summarize 只补总结。没可用模型时 full 走规则兜底（degraded=True，照读课件不调模型）。
+    kp_ids 是课程单元已经确认的知识点映射，原样交给备课阶段写入 plan.json。
     """
     action = str(action or "full").strip().lower()
     out = _blank(src, action)
@@ -255,7 +256,7 @@ async def preprocess_pptx(src, *, action: str = "full", settings=None, log=None,
                   + ("，规则兜底" if rule_only else "") + "）")
         job = await preprocess.start_job(path.name, action=action,
                                         source_path=path, settings=settings,
-                                        rule_only=rule_only)
+                                        rule_only=rule_only, kp_ids=kp_ids)
         out["deck_id"] = str(job.get("deck_id") or "")
         if job.get("status") == "failed":
             # 被拒也是作业记录的一种（源不存在/单飞/缺 deck.json…），原因在 error
